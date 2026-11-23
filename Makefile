@@ -17,6 +17,8 @@ JUDGE ?= bedrock-converse:global.anthropic.claude-haiku-5-5
 # JUDGE ?= bedrock:claude-haiku-5-5
 # JUDGE ?= claude:claude-haiku-5-5
 # JUDGE ?= claude:claude-opus-5-5
+# NAME is required by targets writing a new dir next to the gallery.
+require-name = $(if $(NAME),,$(error NAME is required, e.g. make $@ NAME=<new dir name>))
 GARGS = --gallery-dir $(GALLERY) --target-list $(TARGETS)
 
 .DEFAULT_GOAL := help
@@ -57,9 +59,11 @@ gallery-calibrate: ## Gallery: judge/flag precision vs your labels in RUN
 	uv run cleanup gallery calibrate --run $(RUN) $(GARGS)
 
 gallery-refine: ## Gallery: new gallery dir NAME from RUN's resolved decisions
+	$(require-name)
 	uv run cleanup gallery refine --run $(RUN) --name $(NAME) $(GARGS)
 
 gallery-clean-labels: ## Gallery: detector labels dir NAME from RUN (ARGS="--drop-flags duplicate")
+	$(require-name)
 	uv run cleanup gallery clean-labels --run $(RUN) --name $(NAME) $(GARGS) $(ARGS)
 
 gallery-plot: ## Gallery: calibration charts (PNG) into RUN/plots/
