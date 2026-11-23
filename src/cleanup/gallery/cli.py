@@ -5,6 +5,7 @@ review     VLM verdicts on montages (Claude or Ollama)
 resolve    flags + judge + your labels -> decisions, before/after per brand
 calibrate  judge and flag precision against your labels
 refine     new gallery dir from the resolved decisions (keep + relabel), kNN left to highfive
+clean-labels  detector labels for retraining: label files minus not-a-logo / duplicate boxes
 ui         label crops, compare before/after, browse the change log
 """
 
@@ -17,7 +18,15 @@ from tqdm import tqdm
 
 from cleanup.console import configure_logging
 from cleanup.gallery.calibrate import calibrate_run
+from cleanup.gallery.clean_labels import (
+    DEFAULT_DROP_DECISIONS,
+    DEFAULT_DROP_FLAGS,
+    CleanLabelsInfo,
+    clean_labels,
+)
 from cleanup.gallery.config import GallerySettings, RunPaths
+from cleanup.gallery.pricing import backfill_spend, estimate_usd
+from cleanup.gallery.refine import REFINE_NAME, refine_gallery
 from cleanup.gallery.resolve import CONFIDENCE_RANK, resolve_run
 from cleanup.gallery.review import ReviewScope, review_run
 from cleanup.gallery.run import init_run
@@ -208,8 +217,6 @@ def backfill_spend_cmd(
     aliases: Aliases = None,
 ) -> None:
     """Add estimated review_log entries for reviews killed before logging their spend."""
-    from cleanup.gallery.pricing import backfill_spend, estimate_usd
-
     settings: GallerySettings = settings_from(
         gallery_dir=gallery_dir, runs_dir=runs_dir, target_list=target_list, aliases=aliases
     )
@@ -237,8 +244,6 @@ def refine(
     Keeps crops resolved as keep or relabel, under their new brand. Recompute the kNN
     outputs with the highfive-models command printed at the end.
     """
-    from cleanup.gallery.refine import REFINE_NAME, refine_gallery
-
     settings: GallerySettings = settings_from(
         gallery_dir=gallery_dir, runs_dir=runs_dir, target_list=target_list, aliases=aliases
     )
@@ -255,6 +260,54 @@ def refine(
     typer.echo(f"next (in highfive-models): {info['analyze_command']}")
 
 
+@app.command(name="clean-labels")
+def clean_labels_cmd(
+    run: Run,
+    name: Annotated[str, typer.Option(help="New labels dir name, created next to --gallery-dir")],
+    drop_decisions: Annotated[
+        str, typer.Option(help="Comma-separated decisions whose boxes are removed")
+    ] = ",".join(DEFAULT_DROP_DECISIONS),
+    drop_flags: Annotated[
+        str,
+        typer.Option(help="Comma-separated flags whose boxes are removed, e.g. duplicate,small"),
+    ] = ",".join(DEFAULT_DROP_FLAGS),
+    gallery_dir: GalleryDir = None,
+    runs_dir: RunsDir = None,
+    target_list: TargetList = None,
+    aliases: Aliases = None,
+    workers: Annotated[int | None, typer.Option(help="Processes reading/writing labels")] = None,
+) -> None:
+    """Detector labels for retraining: the batch's label files minus RUN's bad boxes.
+
+    Removes the lines of crops with a --drop-decisions decision or a --drop-flags flag; every
+    other line stays. Prints the steps turning the dir into a training batch.
+    """
+    settings: GallerySettings = settings_from(
+        gallery_dir=gallery_dir,
+        runs_dir=runs_dir,
+        target_list=target_list,
+        aliases=aliases,
+        workers=workers,
+    )
+    configure_logging()
+    with tqdm(total=100, unit="%", bar_format=PERCENT_BAR) as bar:
+        target: Path = clean_labels(
+            settings=settings,
+            run=run,
+            name=name,
+            drop_decisions=split(value=drop_decisions),
+            drop_flags=split(value=drop_flags),
+            progress=lambda stage, fraction: show_progress(bar, stage, fraction),
+        )
+    info: CleanLabelsInfo = CleanLabelsInfo.read(target)
+    typer.echo(f"{target}: {info.lines_removed:,} lines removed {info.lines_removed_by_reason}")
+    typer.echo(
+        f"{info.n_files_changed:,} of {info.n_label_files:,} files changed, "
+        f"{info.n_files_emptied:,} emptied"
+    )
+    typer.echo("next:\n  " + "\n  ".join(info.next_steps))
+
+
 @app.command()
 def plot(
     run: Run,
@@ -264,6 +317,7 @@ def plot(
     aliases: Aliases = None,
 ) -> None:
     """Charts of calibration.json (run `calibrate` first) into <run>/plots/."""
+    # Inline: matplotlib/seaborn/pandas add ~0.6s to every CLI start otherwise.
     from cleanup.gallery.plots import plot_run
 
     settings: GallerySettings = settings_from(
