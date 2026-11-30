@@ -88,6 +88,8 @@ Thresholds: see `src/cleanup/config.py`; override with `CLEANUP_*` env vars (`.e
 
 ## Gallery audit (`cleanup gallery`)
 
+Visual overview with screenshots: [docs/gallery/README.md](docs/gallery/README.md).
+
 Audits the logo-identification gallery built by highfive-models' logo audit
 (`analysis.parquet`, `summary.json`, `crops/`, `labels_with_pseudo/`). A fixed pipeline with a
 VLM as judge, not an open-ended agent. Inputs are never modified; every run writes to
