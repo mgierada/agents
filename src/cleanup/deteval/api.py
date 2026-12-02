@@ -119,6 +119,7 @@ def det_view(
             "duplicate",
             "status",
             "id_status",
+            "brand",
         ).to_dicts(),
         "sweep": misses,
         "image": f"/det/{run}/{loaded.meta['image_file']}",

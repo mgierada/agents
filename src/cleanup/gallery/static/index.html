@@ -392,10 +392,10 @@
     .st-tn::before { --c: var(--st-tn); } .st-duplicate::before { --c: var(--st-duplicate); }
     /* Toolbar: two groups (view, judge) that wrap as units; selects capped so long run / model
        ids never push the row apart. */
-    .det-bar { display: flex; flex-wrap: wrap; gap: 6px 28px; align-items: center; }
-    .det-bar .grp { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; min-width: 0; flex: 1 1 auto; }
-    .det-bar .grp-h { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); width: 44px; }
-    .det-bar .grp.judge { justify-content: flex-end; }
+    .det-bar { flex-direction: column; align-items: stretch; gap: 6px; }
+    .det-bar .grp { display: grid; grid-template-columns: 48px minmax(0, 1fr); align-items: start; }
+    .det-bar .grp-h { line-height: 28px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    .det-bar .ctrls { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; min-width: 0; }
     .det-bar select { max-width: 240px; min-width: 0; text-overflow: ellipsis; }
     .det-bar #d-judge { max-width: 190px; }
     .det-bar #d-vlm-other { width: 220px; }
@@ -423,6 +423,11 @@
     .det-curve h4 { margin: 0 0 4px; font-family: ui-monospace, monospace; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .det-curve svg { width: 100%; height: auto; display: block; }
     th.sortable { cursor: pointer; user-select: none; }
+    .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+    .seg label { padding: 2px 10px; cursor: pointer; gap: 0; }
+    .seg input { position: absolute; opacity: 0; pointer-events: none; }
+    .seg label:has(input:checked) { background: var(--accent); color: var(--panel); }
+    .seg label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
     .det-curve .tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; font-size: 12px; white-space: nowrap; }
     #d-objects tr.sel td, #d-objects tr:hover td { background: color-mix(in srgb, var(--accent) 10%, transparent); cursor: pointer; }
     .bar input[type=range] { width: 160px; padding: 0; }
@@ -602,17 +607,24 @@
     <div class="bar det-bar">
       <div class="grp">
         <span class="grp-h">View</span>
+        <div class="ctrls">
         <label title="Detection-eval runs (CLEANUP_DETEVAL_RUNS_DIR, default data/deteval)">run <select id="d-run"></select></label>
         <label title="Verdicts used as ground truth; default: the judge with the most verdicts">judge <select id="d-judge"></select></label>
         <label title="A box counts as predicted when its score is at least this">score ≥
           <input type="range" id="d-thr" min="0" max="1" step="0.01" value="0.25">
           <input type="number" id="d-thr-n" min="0" max="1" step="0.01" value="0.25" style="width:64px"></label>
         <label title="One model's boxes coloured by outcome, or every object coloured by the judge's verdict">show <select id="d-show"></select></label>
+        <span class="seg" role="radiogroup" title="Boxes of the shown model: did it find a logo (detection), or did it name the brand right (identification, detected logos only)">
+          <label><input type="radio" name="d-mode" value="det" checked> detection</label>
+          <label><input type="radio" name="d-mode" value="id"> identification</label>
+        </span>
         <label><input type="checkbox" id="d-tags" checked> box labels</label>
         <label><input type="checkbox" id="d-tn"> TN boxes</label>
+        </div>
       </div>
-      <div class="grp judge">
+      <div class="grp">
         <span class="grp-h">Judge</span>
+        <div class="ctrls">
         <label title="VLM used by Run judge: configured judges, then judges already used in this run">VLM
           <select id="d-vlm"></select>
           <input id="d-vlm-other" class="hidden" placeholder="provider:model"></label>
@@ -620,6 +632,7 @@
         <label title="Judge again objects this judge already judged (newest verdict wins)"><input type="checkbox" id="d-rejudge"> re-judge</label>
         <button class="act" id="d-review">Run judge</button>
         <button class="plain" id="d-new">New run…</button>
+        </div>
       </div>
     </div>
     <div id="d-progress" class="bar help hidden"></div>
@@ -807,6 +820,7 @@
       D$("d-thr").oninput = () => {D$("d-thr-n").value = D$("d-thr").value; scheduleView();};
       D$("d-thr-n").onchange = () => {D$("d-thr").value = Math.min(1, Math.max(0, Number(D$("d-thr-n").value) || 0)); D$("d-thr-n").value = D$("d-thr").value; scheduleView();};
       for (const id of ["d-tags", "d-tn"]) D$(id).onchange = renderStage;
+      document.querySelectorAll('input[name="d-mode"]').forEach((r) => r.onchange = () => setBoxMode(r.value));
       D$("d-show").onchange = () => {DET.filter = null; renderStage(); renderReport();};
       D$("d-review").onclick = startDetReview;
       D$("d-new").onclick = openNewRun;
@@ -953,6 +967,16 @@
           boxes.push({...o, color: `var(--st-${st})`, dash: "",
             tag: `${o.object_id} ${what}`, title: `${o.object_id}: ${what}\ncandidates: ${o.candidates.join(", ")}`, oid: o.object_id});
         }
+      } else if (boxMode() === "id") {
+        // Identification: the model's detection-TP boxes only, coloured by whether the label names
+        // the brand the judge identified.
+        for (const d of v.detections.filter((d) => d.model === show && d.id_status && (!f || f.key === d.id_status))) {
+          const judged = d.id_status === "fp_wrong_brand" ? ` ≠ ${d.brand}` : "";
+          boxes.push({...d, color: `var(${ID_VARS[d.id_status]})`, dash: "",
+            tag: `${ID_NAMES[d.id_status]} ${d.label}${judged}`,
+            title: `identification ${ID_NAMES[d.id_status]}: ${ID_HINTS[d.id_status]}\nlabel ${d.label} · judge ${d.brand || "unrecognisable"} · score ${d.score.toFixed(3)} · ${d.object_id}`,
+            oid: d.object_id});
+        }
       } else {
         // Every box >= t: coloured by outcome, grey while the object is not judged yet. A clicked
         // bar segment (DET.filter) narrows this to exactly the boxes it counts.
@@ -970,7 +994,8 @@
             title: `${ST_NAMES[s]}: ${ST_HINTS[s]}\n${o.object_id} · judged ${what} · candidates ${o.candidates.join(", ")}`, oid: o.object_id});
         }
       }
-      for (const s of v.sweep.filter(() => !f || (f.kind === "det" && f.key === "fn"))) {
+      const idView = show !== "__objects" && boxMode() === "id";
+      for (const s of v.sweep.filter(() => !idView && (!f || (f.kind === "det" && f.key === "fn")))) {
         boxes.push({...s, color: "var(--st-fn)", dash: `${sw} ${sw}`, tag: `FN (sweep) ${s.brand || s.visible_text || ""}`,
           title: `Missed by every model (whole-image sweep)\n${s.brand || "?"} · ${s.visible_text || ""} · ${s.confidence}`, oid: null});
       }
@@ -990,12 +1015,15 @@
       svg.querySelectorAll("rect[data-oid]").forEach((r) => r.onclick = () => r.dataset.oid && selectObject(r.dataset.oid));
       const statuses = show === "__objects"
         ? [["tp", "judged a logo"], ["fp", "judged not a logo"], ["unjudged", "not judged"]]
+        : idView ? []
         : [["tp", "TP"], ["fp", "FP"], ["duplicate", "duplicate (FP)"], ["fn", "FN"], ...(D$("d-tn").checked ? [["tn", "TN"]] : []),
            ...(v.detections.some((d) => d.model === show && d.status === "unjudged") ? [["unjudged", "not judged yet (Run judge)"]] : [])];
       D$("d-legend").innerHTML = (boxes.length ? "" : `<span class="err">Nothing to draw: ${show === "__objects" ? "no boxes in this run" :
+          idView ? `${dEsc(show)} has no detected logo (detection TP) at score ≥ ${threshold().toFixed(2)}` :
           `${dEsc(show)} has no box with score ≥ ${threshold().toFixed(2)}${v.report.n_judged ? " and misses nothing" : "; run the judge to see its misses (FN)"}`}.</span>`) +
         statuses.map(([s, l]) => `<span><i style="background:var(--st-${s})"></i>${dEsc(l)}</span>`).join("") +
-        (v.sweep.length ? `<span><i style="background:var(--st-fn)"></i>FN found by sweep (dotted)</span>` : "");
+        (idView ? Object.keys(ID_NAMES).map((s) => `<span title="${dEsc(ID_HINTS[s])}"><i style="background:var(${ID_VARS[s]})"></i>ID ${ID_NAMES[s]}</span>`).join("") : "") +
+        (v.sweep.length && !idView ? `<span><i style="background:var(--st-fn)"></i>FN found by sweep (dotted)</span>` : "");
       renderFilterChip();
       labelShowOptions();
     }
@@ -1013,9 +1041,26 @@
     function setFilter(next) {
       const same = next && DET.filter && ["model", "kind", "key"].every((k) => DET.filter[k] === next[k]);
       DET.filter = same ? null : next;
-      if (DET.filter) D$("d-show").value = DET.filter.model;
+      if (DET.filter) {
+        D$("d-show").value = DET.filter.model;
+        checkBoxMode(DET.filter.kind);
+      }
       renderStage(); renderReport();
       if (DET.filter) D$("d-stage").scrollIntoView({behavior: "smooth", block: "nearest"});
+    }
+
+    // Detection / identification toggle for the image. Identification needs one model: from
+    // "all objects" it switches to the model with the most detected logos.
+    const boxMode = () => document.querySelector('input[name="d-mode"]:checked').value;
+    const checkBoxMode = (mode) => {document.querySelector(`input[name="d-mode"][value="${mode}"]`).checked = true;};
+    function setBoxMode(mode) {
+      checkBoxMode(mode);
+      if (DET.filter && DET.filter.kind !== mode) DET.filter = null;
+      if (mode === "id" && D$("d-show").value === "__objects" && DET.view) {
+        const best = [...DET.view.report.models].sort((a, b) => b.tp - a.tp)[0];
+        if (best) D$("d-show").value = best.model;
+      }
+      renderStage(); renderReport();
     }
 
     // "model X · N boxes ≥ t" in the show dropdown, so an empty model is obvious before picking it.
@@ -1056,7 +1101,7 @@
         }).join("") + `</table>` +
         `<h4>Judges</h4>` + (verdicts.length ? `<table><tr><th>judge</th><th>verdict</th><th>text</th></tr>` +
           verdicts.map(([j, r]) => `<tr><td title="${dEsc(j)}${j === v.report.judge ? " (ground truth in this view)" : ""}">` +
-            `${j === v.report.judge ? "★ " : ""}${dEsc(j.split(":").pop())}</td><td>${dEsc(r.verdict === "identified" ? r.brand : r.verdict)}` +
+            `<div class="det-mid">${j === v.report.judge ? "★ " : ""}${dEsc(j.split(":").pop())}</div></td><td>${dEsc(r.verdict === "identified" ? r.brand : r.verdict)}` +
             ` <span class="help">${dEsc(r.confidence)}</span></td><td class="text">${dEsc(r.visible_text)}</td></tr>`).join("") + `</table>` +
             `<p class="help">★ = judge used for the metrics (toolbar "judge").</p>`
           : `<p class="help">Not judged yet.</p>`) +
