@@ -309,3 +309,80 @@ make gallery-review
 make gallery-resolve
 make gallery-refine NAME=clean-submodel1-crops
 ```
+
+
+## Detection eval (`cleanup deteval`)
+
+How good are two detectors' boxes on one image? A VLM acts as QA: it judges every predicted
+box, and each model gets TP / FP / FN / TN at a score threshold. Inputs are never modified;
+each run writes to `data/deteval/<run>/` (`--runs-dir`, `CLEANUP_DETEVAL_RUNS_DIR`).
+
+```bash
+uv run cleanup deteval init --run scene1 --image <path|https://...> \
+    --pred hi_recall=preds_a.json --pred lo_recall=preds_b.json
+# exporter names <run>_<model_id>.json: run name and aliases come from the file names
+uv run cleanup deteval init --image test_dir/<run>_<model>.png \
+    --pred test_dir/<run>_<model_a>.json --pred test_dir/<run>_<model_b>.json
+uv run cleanup deteval review --run scene1                       # Haiku by default
+uv run cleanup deteval review --run scene1 --judge claude:claude-opus-5-5 --sweep
+uv run cleanup deteval report --run scene1 --threshold 0.25     # newest judge, or --judge
+uv run cleanup deteval ui                                       # http://127.0.0.1:8766
+```
+
+**Input**: one prediction JSON per model (`{model_id, frames: [{width, height, file,
+detections: [{model_id, bbox: {coords: [x1, y1, x2, y2]}, score, label, is_logo}]}]}`),
+validated by pydantic (`deteval/schema.py`, unknown fields rejected). One frame per file; its
+size must match the image. `is_logo: false` boxes are skipped, and so are boxes labelled
+`logo` (the detector could not identify the object, so it is not a detection; a model whose
+only box on a logo says `logo` gets a FN there). `--keep-generic` keeps them. A model that found nothing may
+omit `detections` and `model_id` (the exporter does); the model id then comes from the file
+name `<run>_<model_id>.json`, which also gives the default run name and alias.
+
+**How it scores**
+
+- Boxes of all models, at every score, are grouped into **objects** (IoU >= `group_iou`,
+  0.5). Each object is judged **once**, open-ended (identified + brand / unrecognisable /
+  not_a_logo), with the models' labels shown only as candidates. Comparing a model's label to
+  the verdict happens in code, so one verdict serves every model (and any model added later).
+- At threshold t, per model: **TP** a box >= t on a logo; **FP** a box >= t on a non-logo, or
+  a second box on one object (`duplicate`); **FN** a logo without a box >= t; **TN** a
+  non-logo candidate the model keeps below t.
+- Recall is **relative** to that candidate pool: logos no model boxed are invisible. `--sweep`
+  adds a whole-image pass ("any logo outside these numbered boxes?"); its finds count as FN
+  for every model (approximate location).
+- Brand level, on TP boxes: label matches the judged brand (case/punctuation ignored).
+  Generic labels (`logo`) and unrecognisable objects make no brand claim.
+- `--strict` (`report`, `run`; UI: *strict* checkbox; env `CLEANUP_DETEVAL_STRICT_UNRECOGNISABLE`):
+  a box naming a brand on an object the judge found unrecognisable counts as FP, not TP.
+  Pessimistic bound; the default is the optimistic one, the truth lies between.
+- `review` is resumable and skips objects the judge already judged; `--rejudge` repeats them.
+  Each judge's verdicts are kept; `report --judge` picks one, and judges are compared
+  (agreement table).
+- **Cost**, tracked like the gallery: every review / single-crop judge logs its token usage to
+  `review_log.jsonl` (a running or killed review's spend is read from
+  `review_progress.json`). `review` and `run` print this review's, the run's and all runs'
+  estimated spend; `report.md` (and the CI summary) carries the run's spend; the UI shows it in
+  the summary line and a Cost section (recent calls, prices). `cleanup deteval backfill-spend`
+  estimates reviews killed before logging. Prices: `gallery/pricing.py`.
+
+| file | content |
+|---|---|
+| `run.json`, `predictions/` | inputs, aliases, settings; validated copies of the JSONs |
+| `image.*`, `crops/`, `montages/` | the image; padded object crops; sheets the judge saw |
+| `objects.parquet`, `detections.parquet` | grouped objects; every box with object_id, duplicate |
+| `judgements.jsonl`, `sweep.jsonl`, `units.jsonl`, `review_log.jsonl` | append-only verdicts, calls, spend |
+| `report/` | `metrics.json`, `report.md`, `counts.png`, `precision_recall.png`, `overlay_<model>.jpg` |
+
+**CI**: `cleanup deteval run` = init (if missing) + review + report.
+`--fail-under-precision` / `--fail-under-recall` (with `--gate-models a,b`) exit 1 when a model
+is below; `report.md` is appended to `$GITHUB_STEP_SUMMARY` when set. Needs judge credentials
+(e.g. `ANTHROPIC_API_KEY`) in the CI environment.
+
+**UI**: `cleanup deteval ui` serves only the Detections tab; `cleanup gallery ui` shows it next
+to the gallery tabs. Image with boxes coloured by outcome per model (or by judge verdict),
+threshold slider (metrics recomputed server-side), precision/recall-vs-threshold chart (click
+to set the threshold), per-label and label-vs-judge tables, object detail with every judge's
+verdict, **Run judge** with a VLM picked from a list (configured judges, judges used in the
+run, or any spec via "other…"), and **New run…**: type local paths or an image URL, or pick
+files (copied to `<runs_dir>/_uploads/`, name kept); run name, aliases and the image next to
+the JSONs are filled in from the file names; models can be added and removed.

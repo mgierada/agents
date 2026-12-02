@@ -1,0 +1,237 @@
+"""JSON the UI's Detections tab reads; the HTTP routes live in gallery/server.py."""
+
+import hashlib
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from cleanup.deteval.build import LoadedRun, guess_image, init_run, load_run, name_parts
+from cleanup.deteval.config import DetEvalSettings
+from cleanup.deteval.metrics import evaluate, sweep_misses
+from cleanup.deteval.review import DetReviewScope, judge_object, review_run
+from cleanup.gallery import jsonl
+from cleanup.gallery.pricing import spend_report
+
+UPLOADS_DIR = "_uploads"
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def det_runs(settings: DetEvalSettings) -> list[dict[str, Any]]:
+    """Every run under runs_dir, newest first."""
+    if not settings.runs_dir.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    for run_json in settings.runs_dir.glob("*/run.json"):
+        meta: dict[str, Any] = json.loads(run_json.read_text())
+        rows.append(
+            {
+                "run": run_json.parent.name,
+                "created_at": meta.get("created_at"),
+                "models": meta.get("models", []),
+                "n_objects": meta.get("n_objects"),
+            }
+        )
+    return sorted(rows, key=lambda r: r["created_at"] or "", reverse=True)
+
+
+def det_config(settings: DetEvalSettings) -> dict[str, Any]:
+    """Defaults that do not depend on a run: judges offered, default judge and threshold."""
+    return {
+        "judges": list(dict.fromkeys([settings.judge, *settings.ui_judges])),
+        "default_judge": settings.judge,
+        "default_threshold": settings.threshold,
+        "default_strict": settings.strict_unrecognisable,
+    }
+
+
+def det_meta(settings: DetEvalSettings, run: str) -> dict[str, Any]:
+    """Run inputs, models, judges used and offered, defaults."""
+    loaded: LoadedRun = load_run(settings, run)
+    used: list[str] = sorted(
+        {r["judge"] for r in jsonl.read(loaded.paths.judgements)}
+        | {r["judge"] for r in jsonl.read(loaded.paths.sweep)}
+    )
+    return {
+        "run": run,
+        "image_source": loaded.meta["image_source"],
+        "width": loaded.meta["width"],
+        "height": loaded.meta["height"],
+        "models": loaded.models,
+        "model_ids": loaded.meta["model_ids"],
+        "n_objects": loaded.objects.height,
+        "n_detections": loaded.detections.height,
+        "n_generic_dropped": loaded.meta.get("n_generic_dropped") or {},
+        "judges_used": used,
+        "judges": list(dict.fromkeys([settings.judge, *settings.ui_judges, *used])),
+        "default_judge": settings.judge,
+        "default_threshold": settings.threshold,
+        "refresh_seconds": settings.ui_refresh_seconds,
+    }
+
+
+def det_view(
+    settings: DetEvalSettings,
+    run: str,
+    judge: str | None,
+    threshold: float,
+    with_curve: bool,
+    strict: bool = False,
+) -> dict[str, Any]:
+    """Report plus every object and box with its status at `threshold`, for drawing."""
+    loaded: LoadedRun = load_run(settings, run)
+    report, dets, objs = evaluate(
+        loaded,
+        judge or None,
+        threshold,
+        settings.generic_labels,
+        with_curve=with_curve,
+        strict=strict,
+    )
+    rows: list[dict[str, Any]] = jsonl.read(loaded.paths.judgements)
+    per_judge: dict[str, dict[str, Any]] = {}
+    for row in rows:  # newest verdict per object and judge
+        per_judge.setdefault(row["object_id"], {})[row["judge"]] = verdict_fields(row)
+    statuses: dict[str, dict[str, str]] = {}
+    for oid, model, status in objs.iter_rows():
+        statuses.setdefault(oid, {})[model] = status
+    objects: list[dict[str, Any]] = [
+        row
+        | {
+            "statuses": statuses.get(row["object_id"], {}),
+            "verdicts": per_judge.get(row["object_id"], {}),
+            "verdict": per_judge.get(row["object_id"], {}).get(report.judge or ""),
+        }
+        for row in loaded.objects.to_dicts()
+    ]
+    _, misses = sweep_misses(jsonl.read(loaded.paths.sweep), report.judge)
+    return {
+        "report": report.model_dump(mode="json"),
+        "objects": objects,
+        "detections": dets.select(
+            "det_id",
+            "model",
+            "score",
+            "label",
+            "x1",
+            "y1",
+            "x2",
+            "y2",
+            "object_id",
+            "duplicate",
+            "status",
+            "brand_status",
+        ).to_dicts(),
+        "sweep": misses,
+        "image": f"/det/{run}/{loaded.meta['image_file']}",
+    }
+
+
+def verdict_fields(row: dict[str, Any]) -> dict[str, Any]:
+    """The parts of a judgement row the UI shows."""
+    return {k: row.get(k) for k in ("verdict", "brand", "visible_text", "confidence", "ts")}
+
+
+def det_spend(settings: DetEvalSettings, run: str) -> dict[str, Any]:
+    """Estimated judge spend, as for the gallery: this run, all runs, recent calls, prices.
+
+    Reads every run's review_log.jsonl (plus a running or killed review's progress file).
+    """
+    return spend_report(settings.runs_dir, run)
+
+
+def det_progress(settings: DetEvalSettings, run: str) -> dict[str, Any]:
+    """Live progress of the run's current or last review."""
+    path: Path = settings.run_paths(run).progress
+    return json.loads(path.read_text()) if path.exists() else {"status": "none"}
+
+
+def det_init(settings: DetEvalSettings, body: dict[str, Any]) -> dict[str, Any]:
+    """Create a run from the UI: {run, image, preds: [{alias, path}]}; paths are server-local.
+
+    Empty run / alias come from `<run>_<model_id>.json`; an empty image is looked up next to
+    the prediction files.
+    """
+    preds: dict[str, Path] = ui_preds(body.get("preds") or [])
+    missing: list[str] = [str(p) for p in preds.values() if not p.is_file()]
+    if missing:
+        raise ValueError(f"no such file: {', '.join(missing)}")
+    run: str = str(body.get("run") or "").strip() or next(
+        (n for p in preds.values() if (n := name_parts(p).run)), ""
+    )
+    image: str = str(body.get("image") or "").strip()
+    if not image:
+        guessed: Path | None = guess_image(list(preds.values()))
+        image = str(guessed) if guessed else ""
+    if not run:
+        raise ValueError("run name required: the file names are not <run>_<model_id>.json")
+    if not image:
+        raise ValueError("image required: no single <run>_*.png|jpg next to the prediction files")
+    try:
+        paths = init_run(settings=settings, run=run, image=image, predictions=preds)
+    except (FileExistsError, OSError) as exc:
+        raise ValueError(str(exc)) from exc
+    return {"run": run, "root": str(paths.root)}
+
+
+def ui_preds(rows: list[Any]) -> dict[str, Path]:
+    """[{alias, path}] -> {alias: path}; empty aliases are the model id from the file name."""
+    preds: dict[str, Path] = {}
+    for row in rows:
+        path_text: str = str((row or {}).get("path") or "").strip()
+        if not path_text:
+            continue
+        path: Path = Path(path_text).expanduser()
+        alias: str = str(row.get("alias") or "").strip() or name_parts(path).model_id
+        if not alias.replace("_", "").replace("-", "").isalnum():
+            raise ValueError(f"model alias {alias!r}: letters, digits, - and _ only")
+        if alias in preds:
+            raise ValueError(f"model alias {alias!r} used twice")
+        preds[alias] = path
+    if not preds:
+        raise ValueError("add at least one prediction file")
+    return preds
+
+
+def det_upload(settings: DetEvalSettings, name: str, data: bytes) -> dict[str, Any]:
+    """Store a file picked in the browser under `<runs_dir>/_uploads/<digest>/<name>`.
+
+    The browser cannot hand over a local path, so the file itself is sent. The original file
+    name is kept: run name and model id are read from it.
+    """
+    if not data:
+        raise ValueError("empty upload")
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise ValueError(f"upload larger than {MAX_UPLOAD_BYTES // 2**20} MB")
+    safe: str = UNSAFE_NAME.sub("_", Path(name).name).strip("._") or "upload"
+    target: Path = settings.runs_dir / UPLOADS_DIR / hashlib.sha256(data).hexdigest()[:16] / safe
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    return {"path": str(target.resolve()), "name": safe}
+
+
+def det_judge_object(settings: DetEvalSettings, run: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Judge one object now: {object_id, judge}. Setup errors (credentials, missing package,
+    unknown model) come back as ValueError so the UI can show them."""
+    judge: str = str(body.get("judge") or settings.judge).strip()
+    object_id: str = str(body.get("object_id") or "").strip()
+    try:
+        return judge_object(settings.model_copy(update={"judge": judge}), run, object_id)
+    except ValueError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - shown in the UI instead of a bare 500
+        raise ValueError(f"{judge}: {exc!r}") from exc
+
+
+def det_review(settings: DetEvalSettings, run: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Review with the judge in `body` (blocking; the server runs it as a background job)."""
+    judge: str = str(body.get("judge") or settings.judge).strip()
+    one: DetEvalSettings = settings.model_copy(update={"judge": judge})
+    usage: dict[str, int] = review_run(
+        one,
+        run,
+        DetReviewScope(rejudge=bool(body.get("rejudge")), sweep=bool(body.get("sweep"))),
+    )
+    judged: int = sum(r["judge"] == judge for r in jsonl.read(one.run_paths(run).judgements))
+    return {"judge": judge, "usage": usage, "verdict_rows": judged}

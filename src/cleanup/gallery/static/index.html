@@ -355,32 +355,74 @@
     .err {
       color: var(--bad);
     }
+
+    /* ---- Detections tab --------------------------------------------------------------- */
+    /* Status colours: the validated categorical slots (CVD-separated in order tp, fp, fn, dup);
+       TN is a recessive neutral. Boxes and bars always carry a text label too. */
+    :root {
+      --st-tp: #1baf7a; --st-fp: #eb6834; --st-fn: #2a78d6; --st-duplicate: #eda100; --st-tn: #8a8984;
+      --st-unjudged: #e0399b;
+      --m0: #1d1d1b; --m1: #5b3fb8; --m2: #2f5bd3; --m3: #a35d00;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --st-tp: #199e70; --st-fp: #d95926; --st-fn: #3987e5; --st-duplicate: #c98500; --st-tn: #7a7974;
+        --st-unjudged: #e05aa8;
+        --m0: #ececea; --m1: #b29cff; --m2: #7c9cff; --m3: #e3a44a;
+      }
+    }
+    body.det-only .g-only { display: none !important; }
+    .det-layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(260px, 1fr); gap: 16px; align-items: start; }
+    @media (max-width: 900px) { .det-layout { grid-template-columns: 1fr; } }
+    .det-stage { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+    .det-stage img { display: block; width: 100%; height: auto; }
+    .det-stage svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .det-stage rect { fill: transparent; cursor: pointer; }
+    .det-stage rect:hover { fill: rgba(255, 255, 255, 0.12); }
+    .det-stage text { pointer-events: none; font-family: system-ui, sans-serif; }
+    .det-side { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px; position: sticky; top: 60px; }
+    .det-side img { max-width: 100%; max-height: 220px; display: block; margin: 0 auto 8px; }
+    .det-side table th { position: static; }
+    .st { border-radius: 3px; padding: 0 5px; font-size: 11px; font-weight: 600; border: 1px solid; white-space: nowrap; }
+    .st-tp { border-color: var(--st-tp); } .st-fp { border-color: var(--st-fp); } .st-fn { border-color: var(--st-fn); }
+    .st-tn { border-color: var(--st-tn); } .st-duplicate { border-color: var(--st-duplicate); }
+    .st-unjudged, .st-below { border-color: var(--line); color: var(--muted); font-weight: 400; }
+    .st::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; background: var(--c, transparent); }
+    .st-tp::before { --c: var(--st-tp); } .st-fp::before { --c: var(--st-fp); } .st-fn::before { --c: var(--st-fn); }
+    .st-tn::before { --c: var(--st-tn); } .st-duplicate::before { --c: var(--st-duplicate); }
+    .det-curve { position: relative; max-width: 760px; }
+    .det-curve svg { width: 100%; height: auto; display: block; }
+    .det-curve .tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; font-size: 12px; white-space: nowrap; }
+    #d-objects tr.sel td, #d-objects tr:hover td { background: color-mix(in srgb, var(--accent) 10%, transparent); cursor: pointer; }
+    .bar input[type=range] { width: 160px; padding: 0; }
   </style>
 </head>
 
 <body>
   <header>
     <h1 id="title">Gallery Audit</h1>
-    <label class="help" title="Runs of this gallery (agent_audit/); each browser tab can show a different one">run
+    <label class="help g-only" title="Runs of this gallery (agent_audit/); each browser tab can show a different one">run
       <select id="run-picker"><option>loading…</option></select></label>
-    <span class="stats" id="stats"></span>
-    <span class="stats" id="spend"
+    <span class="stats g-only" id="stats"></span>
+    <span class="stats g-only" id="spend"
       title="Estimated judge spend from review_log.jsonl token usage; see the Cost tab"></span>
     <nav class="tabs">
-      <button data-tab="crops" class="on">Crops</button>
-      <button data-tab="brands">Brand stats</button>
-      <button data-tab="log">Change log</button>
-      <button data-tab="cost">Cost</button>
+      <button data-tab="crops" class="on g-only">Crops</button>
+      <button data-tab="brands" class="g-only">Brand stats</button>
+      <button data-tab="log" class="g-only">Change log</button>
+      <button data-tab="cost" class="g-only">Cost</button>
+      <button data-tab="det" id="det-tabbtn" class="hidden" title="Two detectors' boxes on one image, judged by a VLM (cleanup deteval)">Detections</button>
+      <button data-tab="det-cost" id="det-cost-tabbtn" class="hidden" title="Estimated VLM judge spend of detection-eval runs">Detection cost</button>
     </nav>
     <span style="flex:1"></span>
-    <label class="help">min judge confidence
+    <label class="help g-only">min judge confidence
       <select id="minconf">
         <option>low</option>
         <option>medium</option>
         <option>high</option>
       </select></label>
-    <button class="act" id="resolve" title="Recompute decisions from flags, judge and your labels">Resolve</button>
-    <button class="act" id="refine" title="New gallery dir (manifest, embeddings, crops link) from this run's keep + relabel decisions">Refine gallery</button>
+    <button class="act g-only" id="resolve" title="Recompute decisions from flags, judge and your labels">Resolve</button>
+    <button class="act g-only" id="refine" title="New gallery dir (manifest, embeddings, crops link) from this run's keep + relabel decisions">Refine gallery</button>
   </header>
   <div id="job" class="hidden" title="Background step of this run (resolve, accept relabels, refine)">
     <b id="job-kind"></b><progress id="job-bar" max="100" value="0"></progress><span id="job-text" class="stats"></span>
@@ -525,6 +567,104 @@
     </main>
   </section>
 
+  <section id="tab-det" class="hidden">
+    <div class="bar">
+      <label title="Detection-eval runs (CLEANUP_DETEVAL_RUNS_DIR, default data/deteval)">run <select id="d-run"></select></label>
+      <label title="Verdicts used as ground truth; newest = the judge with the most recent verdict">judge <select id="d-judge"></select></label>
+      <label title="A box counts as predicted when its score is at least this">score ≥
+        <input type="range" id="d-thr" min="0" max="1" step="0.01" value="0.25">
+        <input type="number" id="d-thr-n" min="0" max="1" step="0.01" value="0.25" style="width:64px"></label>
+      <label title="One model's boxes coloured by outcome, or every object coloured by the judge's verdict">show <select id="d-show"></select></label>
+      <label><input type="checkbox" id="d-tags" checked> box labels</label>
+      <label><input type="checkbox" id="d-tn"> TN boxes</label>
+      <label title="Pessimistic bound: a box naming a brand on a logo the judge found unrecognisable counts as FP, not TP"><input type="checkbox" id="d-strict"> strict</label>
+      <span style="flex:1"></span>
+      <label title="VLM used by Run judge: configured judges, then judges already used in this run">VLM
+        <select id="d-vlm"></select>
+        <input id="d-vlm-other" class="hidden" size="30" placeholder="provider:model"></label>
+      <label title="Also ask the judge for logos outside every box (counted as FN for every model)"><input type="checkbox" id="d-sweep"> sweep</label>
+      <label title="Judge again objects this judge already judged (newest verdict wins)"><input type="checkbox" id="d-rejudge"> re-judge</label>
+      <button class="act" id="d-review">Run judge</button>
+      <button class="plain" id="d-new">New run…</button>
+    </div>
+    <div id="d-progress" class="bar help hidden"></div>
+    <main>
+      <p class="help" id="d-summary"></p>
+      <div class="det-layout">
+        <div>
+          <div class="det-stage" id="d-stage"><img id="d-img" alt="evaluated image"><svg id="d-svg"></svg></div>
+          <div class="legend" id="d-legend" style="margin-top:6px"></div>
+        </div>
+        <aside class="det-side" id="d-detail"><p class="help">Click a box or a row of the Objects table.</p></aside>
+      </div>
+
+      <div class="stats-section">
+        <h3>Outcomes per model</h3>
+        <p class="help" id="d-counts-help"></p>
+        <div class="tiles" id="d-tiles"></div>
+        <div class="legend" id="d-st-legend"></div>
+        <div class="chart" id="d-counts"></div>
+      </div>
+
+      <div class="stats-section">
+        <h3>Precision and relative recall vs score threshold</h3>
+        <p class="help">Solid: precision; dashed: recall relative to the candidate pool. Hover for values, click to set the threshold.</p>
+        <div class="legend" id="d-curve-legend"></div>
+        <div class="det-curve" id="d-curve"></div>
+      </div>
+
+      <div class="stats-section">
+        <h3>Per label (boxes ≥ threshold)</h3>
+        <table id="d-labels"></table>
+      </div>
+      <div class="stats-section">
+        <h3>Model label vs what the judge saw</h3>
+        <table id="d-confusion"></table>
+      </div>
+      <div class="stats-section">
+        <h3>Judge agreement</h3>
+        <p class="help">Objects judged by both; logo = same is-a-logo call, brand = same brand or same non-brand verdict.</p>
+        <table id="d-agree"></table>
+      </div>
+      <div class="stats-section">
+        <h3>Objects</h3>
+        <p class="help">Boxes of every model grouped by overlap; each is judged once. Click a row to show it on the image.</p>
+        <table id="d-objects"></table>
+      </div>
+    </main>
+  </section>
+  <section id="tab-det-cost" class="hidden">
+    <main>
+      <div class="stats-section">
+        <h3>Detection-eval judge cost <span class="help" id="d-cost-run"></span></h3>
+        <p class="help" id="d-cost-summary"></p>
+        <h4>Recent judge calls (this run, newest first)</h4>
+        <p class="help">One row per Run judge / Judge this crop / <code>cleanup deteval review</code>; usd is estimated from its token usage (review_log.jsonl).</p>
+        <table id="d-cost-recent"></table>
+        <details style="margin-top:10px"><summary>Reference prices (USD per 1M tokens)</summary>
+          <p class="help" id="d-cost-asof"></p>
+          <table id="d-cost-prices"></table>
+        </details>
+      </div>
+    </main>
+  </section>
+
+  <dialog id="d-dlg">
+    <h3 style="margin-top:0">New detection-eval run</h3>
+    <p class="help">Type a path on this machine (or an http(s) URL for the image), or pick a file: picked files are
+      copied to the runs dir. Files named <code>&lt;run&gt;_&lt;model_id&gt;.json</code> fill in the run name and model alias;
+      an empty image means the <code>&lt;run&gt;_*.png|jpg</code> next to the JSONs.</p>
+    <div class="bar" style="flex-direction:column;align-items:stretch">
+      <label>run name <input id="d-f-run" placeholder="from the file names"></label>
+      <label>image <input id="d-f-image" size="56" placeholder="path or https://… (empty: next to the JSONs)">
+        <button class="plain" type="button" id="d-f-image-pick">Choose file…</button></label>
+      <div id="d-f-preds"></div>
+      <button class="plain" id="d-f-add" type="button" style="align-self:flex-start">+ model</button>
+    </div>
+    <p class="err" id="d-f-err"></p>
+    <p><button class="act" id="d-f-create">Create</button> <button class="plain" type="button" onclick="D$('d-dlg').close()">Cancel</button></p>
+  </dialog>
+
   <dialog id="dlg">
     <div id="dlg-body"></div>
     <p><button class="plain" onclick="dlg.close()">Close</button></p>
@@ -532,6 +672,485 @@
   <datalist id="targets"></datalist>
   <datalist id="judges"></datalist>
 
+  <script>
+    // ---- Detections tab (cleanup deteval) ----------------------------------------------
+    // Loaded before the gallery script; uses only its own state and the shared helpers it
+    // defines here, so it also works when the page serves no gallery (`cleanup deteval ui`).
+    const D$ = (id) => document.getElementById(id);
+    const dEsc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+    const dPct = (x) => x == null ? "n/a" : `${(100 * x).toFixed(1)}%`;
+    const ST_NAMES = {tp: "TP", fp: "FP", fn: "FN", tn: "TN", duplicate: "DUP", unjudged: "not judged", below: "below t"};
+    const ST_HINTS = {unjudged: "object not judged yet: run the judge", tp: "box on a real logo", fp: "box on something that is not a logo", fn: "logo without a box ≥ t",
+      tn: "non-logo candidate the model kept below t", duplicate: "second box on the same object"};
+    const OTHER_JUDGE = "__other";
+    const DET = {run: null, meta: null, view: null, curve: [], sel: null, timer: null, polling: null, ready: null};
+
+    function stChip(s) {return `<span class="st st-${dEsc(s)}" title="${dEsc(ST_HINTS[s] || s)}">${dEsc(ST_NAMES[s] || s)}</span>`;}
+    const modelColor = (i) => `var(--m${i % 4})`;
+    const threshold = () => Number(D$("d-thr").value);
+
+    async function detApi(path, params = {}, body = null) {
+      const url = new URL(path, location.href);
+      for (const [k, v] of Object.entries({det_run: DET.run, ...params})) if (v != null && v !== "") url.searchParams.set(k, v);
+      const res = await fetch(url.pathname + url.search, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {});
+      const data = await res.json().catch(() => ({error: res.statusText}));
+      if (!res.ok) throw new Error(data.error || res.statusText);
+      return data;
+    }
+
+    // Sortable plain table (the gallery's `table` lives in the other script; this one is self-contained).
+    function detTable(el, rows, cols, onRow = null) {
+      if (!rows.length) {el.innerHTML = "<tr><td class='help'>Nothing yet.</td></tr>"; return;}
+      const num = (c) => rows.every((r) => r[c] == null || typeof r[c] === "number");
+      el.innerHTML = `<tr>${cols.map((c) => `<th class="${num(c) ? "num" : ""}">${dEsc(c.label || c)}</th>`).join("")}</tr>` +
+        rows.map((r, i) => `<tr data-i="${i}">${cols.map((c) => {
+          const key = c.key || c, v = r[key];
+          const html = c.html ? c.html(r) : (typeof v === "number" && !Number.isInteger(v) ? v.toFixed(3) : dEsc(v));
+          return `<td class="${num(key) ? "num" : ""}">${html}</td>`;
+        }).join("")}</tr>`).join("");
+      if (onRow) el.querySelectorAll("tr[data-i]").forEach((tr) => tr.onclick = () => onRow(rows[Number(tr.dataset.i)]));
+    }
+
+    // Once per page; every caller awaits the same setup (the Cost tab needs DET.run).
+    function initDet() {
+      DET.ready ||= setupDet();
+      return DET.ready;
+    }
+
+    async function setupDet(preferRun = null) {
+      D$("d-run").onchange = () => selectDetRun(D$("d-run").value);
+      D$("d-judge").onchange = () => loadDetView(true);
+      D$("d-strict").onchange = () => loadDetView(true);
+      D$("d-thr").oninput = () => {D$("d-thr-n").value = D$("d-thr").value; scheduleView();};
+      D$("d-thr-n").onchange = () => {D$("d-thr").value = Math.min(1, Math.max(0, Number(D$("d-thr-n").value) || 0)); D$("d-thr-n").value = D$("d-thr").value; scheduleView();};
+      for (const id of ["d-show", "d-tags", "d-tn"]) D$(id).onchange = renderStage;
+      D$("d-review").onclick = startDetReview;
+      D$("d-new").onclick = openNewRun;
+      D$("d-f-add").onclick = () => addPredRow();
+      D$("d-f-image-pick").onclick = () => pickFile("image/*", D$("d-f-image"));
+      D$("d-vlm").onchange = () => {
+        D$("d-vlm-other").classList.toggle("hidden", D$("d-vlm").value !== OTHER_JUDGE);
+        if (DET.view) renderDetail();  // "Judge this crop … with <VLM>"
+      };
+      D$("d-vlm-other").onchange = () => DET.view && renderDetail();
+      D$("d-f-create").onclick = createRun;
+      const config = await detApi("/api/det/config", {det_run: null});
+      fillVlm(config.judges, config.default_judge);
+      D$("d-thr").value = D$("d-thr-n").value = config.default_threshold;
+      D$("d-strict").checked = !!config.default_strict;
+      const runs = await detApi("/api/det/runs", {det_run: null});
+      fillRunPicker(runs);
+      const fromUrl = new URLSearchParams(location.search).get("det_run");
+      const pick = [fromUrl, preferRun, runs[0]?.run].find((r) => r && runs.some((x) => x.run === r));
+      if (pick) await selectDetRun(pick);
+      else D$("d-summary").innerHTML = "No detection-eval runs yet. Create one with <b>New run…</b> or <code>cleanup deteval init</code>.";
+      watchDetReview();
+    }
+
+    // VLM dropdown: configured judges (+ ones used in the run), "other…" for any spec.
+    // Keeps the current choice when it is still offered.
+    function fillVlm(judges, defaultJudge) {
+      const select = D$("d-vlm"), keep = select.value;
+      select.innerHTML = judges.map((j) => `<option value="${dEsc(j)}">${dEsc(j)}${j === defaultJudge ? " (default)" : ""}</option>`).join("") +
+        `<option value="${OTHER_JUDGE}">other…</option>`;
+      select.value = keep && [...select.options].some((o) => o.value === keep) ? keep : defaultJudge;
+      D$("d-vlm-other").classList.toggle("hidden", select.value !== OTHER_JUDGE);
+    }
+
+    // Ground-truth judge picker; keeps the current choice when still offered.
+    function fillJudgeSelect(m) {
+      const select = D$("d-judge"), keep = select.value;
+      select.innerHTML = `<option value="">judge with most verdicts</option>` +
+        m.judges_used.map((j) => `<option value="${dEsc(j)}">${dEsc(j)}</option>`).join("");
+      if ([...select.options].some((o) => o.value === keep)) select.value = keep;
+    }
+
+    // The VLM picked in the toolbar (dropdown or "other…" text).
+    const chosenVlm = () => D$("d-vlm").value === OTHER_JUDGE ? D$("d-vlm-other").value.trim() : D$("d-vlm").value;
+
+    // Ask the chosen VLM about the selected object only, then refresh in place.
+    async function judgeSelected() {
+      const judge = chosenVlm(), oid = DET.sel, btn = D$("d-judge-one");
+      if (!judge) {alert("Pick a VLM in the toolbar."); return;}
+      btn.disabled = true; btn.textContent = `Judging with ${judge}…`;
+      D$("d-judge-one-err").textContent = "";
+      try {
+        await detApi("/api/det/judge_object", {}, {object_id: oid, judge});
+        DET.meta = await detApi("/api/det/meta");
+        fillJudgeSelect(DET.meta);
+        await loadDetView(true);  // keeps DET.sel, re-renders the detail panel
+      } catch (err) {
+        D$("d-judge-one-err").textContent = err.message;
+        btn.disabled = false; btn.textContent = "Judge this crop";
+      }
+    }
+
+    function fillRunPicker(runs) {
+      D$("d-run").innerHTML = runs.length
+        ? runs.map((r) => `<option value="${dEsc(r.run)}">${dEsc(r.run)} · ${dEsc((r.models || []).join(" vs "))}</option>`).join("")
+        : "<option value=''>no runs</option>";
+    }
+
+    async function selectDetRun(run) {
+      DET.run = run; DET.sel = null; DET.spend = null;
+      D$("d-run").value = run;
+      const url = new URL(location.href);
+      url.searchParams.set("det_run", run);
+      history.replaceState(null, "", url);
+      const m = DET.meta = await detApi("/api/det/meta");
+      fillJudgeSelect(m);
+      fillVlm(m.judges, m.default_judge);
+      // Default: every object, so a model without boxes never shows an empty image.
+      D$("d-show").innerHTML = `<option value="__objects">all objects (judge verdict)</option>` +
+        m.models.map((x) => `<option value="${dEsc(x)}">model ${dEsc(x)}</option>`).join("");
+      D$("d-show").value = "__objects";
+      D$("d-thr").value = D$("d-thr-n").value = m.default_threshold;
+      await loadDetView(true);
+    }
+
+    function scheduleView() {
+      clearTimeout(DET.timer);
+      DET.timer = setTimeout(() => loadDetView(false).catch((e) => alert(e.message)), 120);
+    }
+
+    async function loadDetView(withCurve) {
+      if (!DET.run) return;
+      const v = await detApi("/api/det/view", {judge: D$("d-judge").value, threshold: threshold(), curve: withCurve ? 1 : 0, strict: D$("d-strict").checked ? 1 : 0});
+      if (withCurve) DET.curve = v.report.curve;
+      DET.view = v;
+      renderSummary(); renderStage(); renderDetail(); renderReport();
+      if (withCurve) loadDetSpend().catch(() => {});  // full reloads only, not slider moves
+    }
+
+    // Estimated judge spend, same source and numbers as the gallery's Cost tab.
+    const dUsd = (v, digits = 2) => v == null ? "n/a" : `$${v.toFixed(v < 1 && digits === 2 ? 4 : digits)}`;
+    async function loadDetSpend() {
+      if (!DET.run) return;
+      D$("d-cost-run").textContent = `run ${DET.run}`;
+      const s = DET.spend = await detApi("/api/det/spend");
+      if (DET.view) renderSummary();
+      D$("d-cost-summary").textContent = `This run ≈ ${dUsd(s.run_usd)} · all detection-eval runs ≈ ${dUsd(s.all_usd)}` +
+        (s.unpriced_judges.length ? ` · not priced (excluded): ${s.unpriced_judges.join(", ")}` : "");
+      const recent = s.recent.map((r) => ({...r, usd: dUsd(r.usd), usd_per_request: dUsd(r.usd_per_request, 5)}));
+      detTable(D$("d-cost-recent"), recent, ["ts", "status", "judge", "units", "units_done", "crops", "requests",
+        "input_tokens", "cache_read", "cache_write", "output_tokens", "usd", "usd_per_request"]);
+      D$("d-cost-asof").textContent = `Snapshot from ${s.prices_as_of}, standard tier, prompts under 100K tokens. ` +
+        "Cache write is the 5-minute rate. ollama: free. Prices drift: check AWS / Anthropic pricing before relying on totals.";
+      detTable(D$("d-cost-prices"), s.prices, ["judge", "input", "output", "cache_read", "cache_write", "source"]);
+    }
+
+    function renderSummary() {
+      const r = DET.view.report, m = DET.meta;
+      const sweep = r.sweep_done ? `${r.n_sweep_missed} logo(s) outside every box` : "not run";
+      D$("d-summary").innerHTML = `<b>${dEsc(r.run)}</b> · ${m.width}×${m.height} · ${r.n_objects} objects from ${m.n_detections} boxes · ` +
+        `judge <b>${dEsc(r.judge || "none yet")}</b>: ${r.n_judged}/${r.n_objects} judged · sweep: ${dEsc(sweep)}` +
+        (r.strict ? ` · <b title="Named boxes on unrecognisable logos count as FP">strict</b>` : "") +
+        (r.n_judged < r.n_objects ? ` · <span class="err">${r.n_objects - r.n_judged} not judged: counts incomplete</span>` : "") +
+        (DET.spend ? ` · <span title="Estimated judge spend; see the Cost tab">≈ ${dUsd(DET.spend.run_usd)} spent (run) · ${dUsd(DET.spend.all_usd)} (all runs)` +
+          (DET.spend.recent[0]?.usd_per_request != null ? ` · last ${dUsd(DET.spend.recent[0].usd_per_request, 5)}/call` : "") + "</span>" : "") +
+        (Object.values(m.n_generic_dropped || {}).some(Boolean)
+          ? ` · <span title="Boxes labelled 'logo': the detector could not identify them, so they are not detections">dropped unidentified ('logo'): ` +
+            Object.entries(m.n_generic_dropped).map(([k, n]) => `${dEsc(k)} ${n}`).join(", ") + "</span>"
+          : "");
+    }
+
+    // ---- image with boxes ----
+    function renderStage() {
+      const v = DET.view, m = DET.meta;
+      if (!v) return;
+      const img = D$("d-img");
+      if (img.getAttribute("src") !== v.image) img.src = v.image;
+      const W = m.width, H = m.height, sw = Math.max(2, W / 450), fs = Math.max(10, W / 85);
+      const show = D$("d-show").value, tags = D$("d-tags").checked;
+      const boxes = [];  // {x1,y1,x2,y2,color,dash,tag,title,oid}
+      if (show === "__objects") {
+        for (const o of v.objects) {
+          const vd = o.verdict?.verdict;
+          const st = vd == null ? "unjudged" : (vd === "not_a_logo" ? "fp" : "tp");
+          const what = vd == null ? "not judged" : (vd === "identified" ? o.verdict.brand : vd);
+          boxes.push({...o, color: `var(--st-${st})`, dash: "",
+            tag: `${o.object_id} ${what}`, title: `${o.object_id}: ${what}\ncandidates: ${o.candidates.join(", ")}`, oid: o.object_id});
+        }
+      } else {
+        // Every box >= t: coloured by outcome, grey while the object is not judged yet.
+        for (const d of v.detections.filter((d) => d.model === show && ["tp", "fp", "duplicate", "unjudged"].includes(d.status))) {
+          boxes.push({...d, color: `var(--st-${d.status})`, dash: d.status === "duplicate" ? `${sw} ${sw * 1.5}` : "",
+            tag: `${ST_NAMES[d.status]} ${d.label} ${d.score.toFixed(2)}`,
+            title: `${ST_NAMES[d.status]}: ${ST_HINTS[d.status]}\n${d.label} · score ${d.score.toFixed(3)} · ${d.object_id}`, oid: d.object_id});
+        }
+        const wanted = D$("d-tn").checked ? ["fn", "tn"] : ["fn"];
+        for (const o of v.objects.filter((o) => wanted.includes(o.statuses[show]))) {
+          const s = o.statuses[show], what = o.verdict?.brand || o.verdict?.verdict || "";
+          boxes.push({...o, color: `var(--st-${s})`, dash: `${sw * 3} ${sw * 2}`, tag: `${ST_NAMES[s]} ${what}`,
+            title: `${ST_NAMES[s]}: ${ST_HINTS[s]}\n${o.object_id} · judged ${what} · candidates ${o.candidates.join(", ")}`, oid: o.object_id});
+        }
+      }
+      for (const s of v.sweep) {
+        boxes.push({...s, color: "var(--st-fn)", dash: `${sw} ${sw}`, tag: `FN (sweep) ${s.brand || s.visible_text || ""}`,
+          title: `Missed by every model (whole-image sweep)\n${s.brand || "?"} · ${s.visible_text || ""} · ${s.confidence}`, oid: null});
+      }
+      const svg = D$("d-svg");
+      svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+      svg.innerHTML = boxes.map((b) => {
+        const sel = b.oid && b.oid === DET.sel;
+        const ring = sel ? `<rect x="${b.x1}" y="${b.y1}" width="${b.x2 - b.x1}" height="${b.y2 - b.y1}" stroke-width="${sw * 3.5}" style="stroke:var(--panel);pointer-events:none"/>` : "";
+        const rect = `<rect data-oid="${dEsc(b.oid || "")}" x="${b.x1}" y="${b.y1}" width="${b.x2 - b.x1}" height="${b.y2 - b.y1}" ` +
+          `style="stroke:${b.color}" stroke-width="${sel ? sw * 2 : sw}" stroke-dasharray="${b.dash}"><title>${dEsc(b.title)}</title></rect>`;
+        const ty = b.y1 > fs * 1.2 ? b.y1 - sw * 1.5 : b.y2 + fs;
+        const tag = tags || sel ? `<text x="${b.x1}" y="${ty}" font-size="${fs}" style="fill:var(--text);stroke:var(--panel)" stroke-width="${fs / 4}" paint-order="stroke">${dEsc(b.tag)}</text>` : "";
+        return ring + rect + tag;
+      }).join("");
+      svg.querySelectorAll("rect[data-oid]").forEach((r) => r.onclick = () => r.dataset.oid && selectObject(r.dataset.oid));
+      const statuses = show === "__objects"
+        ? [["tp", "judged a logo"], ["fp", "judged not a logo"], ["unjudged", "not judged"]]
+        : [["tp", "TP"], ["fp", "FP"], ["duplicate", "duplicate (FP)"], ["fn", "FN"], ...(D$("d-tn").checked ? [["tn", "TN"]] : []),
+           ...(v.detections.some((d) => d.model === show && d.status === "unjudged") ? [["unjudged", "not judged yet (Run judge)"]] : [])];
+      D$("d-legend").innerHTML = (boxes.length ? "" : `<span class="err">Nothing to draw: ${show === "__objects" ? "no boxes in this run" :
+          `model ${dEsc(show)} has no box with score ≥ ${threshold().toFixed(2)}${v.report.n_judged ? " and misses nothing" : "; run the judge to see its misses (FN)"}`}.</span>`) +
+        statuses.map(([s, l]) => `<span><i style="background:var(--st-${s})"></i>${dEsc(l)}</span>`).join("") +
+        (v.sweep.length ? `<span><i style="background:var(--st-fn)"></i>FN found by sweep (dotted)</span>` : "");
+      labelShowOptions();
+    }
+
+    // "model X · N boxes ≥ t" in the show dropdown, so an empty model is obvious before picking it.
+    function labelShowOptions() {
+      const t = threshold();
+      for (const option of D$("d-show").options) {
+        if (option.value === "__objects") continue;
+        const n = DET.view.detections.filter((d) => d.model === option.value && d.score >= t).length;
+        option.textContent = `model ${option.value} · ${n} box${n === 1 ? "" : "es"} ≥ ${t.toFixed(2)}`;
+      }
+    }
+
+    function selectObject(oid) {
+      DET.sel = oid;
+      renderStage(); renderDetail();
+      D$("d-objects").querySelectorAll("tr[data-i]").forEach((tr) => tr.classList.toggle("sel", DET.view.objects[Number(tr.dataset.i)]?.object_id === oid));
+    }
+
+    function renderDetail() {
+      const v = DET.view, o = v?.objects.find((x) => x.object_id === DET.sel);
+      if (!o) {D$("d-detail").innerHTML = `<p class="help">Click a box or a row of the Objects table.</p>`; return;}
+      const verdicts = Object.entries(o.verdicts);
+      const boxes = v.detections.filter((d) => d.object_id === o.object_id);
+      D$("d-detail").innerHTML = `<img src="/det/${encodeURIComponent(DET.run)}/crops/${dEsc(o.object_id)}.jpg" alt="crop ${dEsc(o.object_id)}">` +
+        `<div class="row"><b>${dEsc(o.object_id)}</b><span class="help">${Math.round(o.x2 - o.x1)}×${Math.round(o.y2 - o.y1)} px</span></div>` +
+        `<h4>Models</h4><table><tr><th>model</th><th>label</th><th class="num">score</th><th>at t</th></tr>` +
+        DET.meta.models.map((m) => {
+          const mine = boxes.filter((d) => d.model === m);
+          const status = o.statuses[m];
+          if (!mine.length) return `<tr><td>${dEsc(m)}</td><td class="help">no box</td><td></td><td>${stChip(status)}</td></tr>`;
+          return mine.map((d) => `<tr><td>${dEsc(m)}</td><td>${dEsc(d.label)}${d.brand_status ? ` <span class="help">(${dEsc(d.brand_status)})</span>` : ""}</td>` +
+            `<td class="num">${d.score.toFixed(3)}</td><td>${stChip(d.status === "below" ? status : d.status)}</td></tr>`).join("");
+        }).join("") + `</table>` +
+        `<h4>Judges</h4>` + (verdicts.length ? `<table><tr><th>judge</th><th>verdict</th><th>text</th></tr>` +
+          verdicts.map(([j, r]) => `<tr><td title="${dEsc(j)}${j === v.report.judge ? " (ground truth in this view)" : ""}">` +
+            `${j === v.report.judge ? "★ " : ""}${dEsc(j.split(":").pop())}</td><td>${dEsc(r.verdict === "identified" ? r.brand : r.verdict)}` +
+            ` <span class="help">${dEsc(r.confidence)}</span></td><td class="text">${dEsc(r.visible_text)}</td></tr>`).join("") + `</table>` +
+            `<p class="help">★ = judge used for the metrics (toolbar "judge").</p>`
+          : `<p class="help">Not judged yet.</p>`) +
+        `<p><button class="act" id="d-judge-one" title="Ask the VLM picked in the toolbar about this crop only">Judge this crop</button>` +
+        ` <span class="help">with ${dEsc(chosenVlm() || "?")}</span></p><p class="err" id="d-judge-one-err"></p>`;
+      D$("d-judge-one").onclick = judgeSelected;
+    }
+
+    // ---- report ----
+    function renderReport() {
+      const r = DET.view.report;
+      D$("d-counts-help").textContent = `At score ≥ ${r.threshold.toFixed(2)}. FP includes second boxes on one object; FN includes sweep misses. ` +
+        "Recall is relative: logos no model boxed are not counted. FPR = FP / (FP + TN) over judged candidates.";
+      D$("d-tiles").innerHTML = r.models.map((m, i) =>
+        `<div class="tile" title="${dEsc(m.model)} at score ≥ ${r.threshold.toFixed(2)}"><div class="k"><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${modelColor(i)}"></i> model ${dEsc(m.model)}</div>` +
+        `<div class="v">${dPct(m.precision)} <span class="s">precision</span></div>` +
+        `<div class="s">recall (rel.) ${dPct(m.recall)} · F1 ${m.f1 == null ? "n/a" : m.f1.toFixed(3)} · FPR ${dPct(m.fpr)}</div>` +
+        `<div class="s">${m.emitted} boxes · brand precision ${dPct(m.brand_precision)} (${m.brand_correct}/${m.brand_correct + m.brand_wrong}) · ${m.brand_generic} generic</div></div>`).join("");
+      const S = ["tp", "fp", "fn", "tn"];
+      D$("d-st-legend").innerHTML = S.map((s) => `<span title="${dEsc(ST_HINTS[s])}"><i style="background:var(--st-${s})"></i>${ST_NAMES[s]}</span>`).join("");
+      const most = Math.max(1, ...r.models.map((m) => S.reduce((a, s) => a + m[s], 0)));
+      D$("d-counts").innerHTML = r.models.map((m) => {
+        const total = S.reduce((a, s) => a + m[s], 0);
+        const segs = S.filter((s) => m[s]).map((s) =>
+          `<span style="flex:${m[s]};background:var(--st-${s})" title="${dEsc(m.model)} · ${ST_NAMES[s]}: ${m[s]}${s === "fp" && m.fp_duplicate ? ` (${m.fp_duplicate} duplicate)` : ""}${s === "fn" && m.fn_sweep ? ` (${m.fn_sweep} from sweep)` : ""}"></span>`).join("");
+        return `<span class="lbl">model ${dEsc(m.model)}</span><div><div class="stack" style="width:${100 * total / most}%">${segs}</div></div>` +
+          `<span class="val">TP ${m.tp} · FP ${m.fp} · FN ${m.fn} · TN ${m.tn}${m.unjudged ? ` · ${m.unjudged} not judged` : ""}</span>`;
+      }).join("");
+      renderCurve();
+      detTable(D$("d-labels"), r.labels, ["model", "label", "emitted", "tp", "fp", {key: "fp_share", label: "FP share", html: (x) => dPct(x.fp_share)}, "brand_correct", "brand_wrong"]);
+      detTable(D$("d-confusion"), r.confusion, ["model", "label", {key: "judged", label: "judge saw"}, "n"]);
+      detTable(D$("d-agree"), r.agreement, ["judge_a", "judge_b", "objects",
+        {key: "logo_agree", label: "logo agree", html: (x) => dPct(x.logo_agree)}, {key: "brand_agree", label: "brand agree", html: (x) => dPct(x.brand_agree)}]);
+      const rows = DET.view.objects.map((o) => ({...o, candidates_s: o.candidates.join(", "), score_max: o.score,
+        judged: o.verdict ? (o.verdict.verdict === "identified" ? o.verdict.brand : o.verdict.verdict) : "", text: o.verdict?.visible_text || "",
+        confidence: o.verdict?.confidence || ""}));
+      detTable(D$("d-objects"), rows, [
+        {key: "object_id", label: "object"}, {key: "candidates_s", label: "candidate labels"}, {key: "score_max", label: "best score"},
+        {key: "judged", label: "judge saw"}, "confidence", {key: "text", label: "visible text"},
+        ...DET.meta.models.map((m) => ({key: `st_${m}`, label: `model ${m}`, html: (x) => stChip(x.statuses[m])})),
+      ], (row) => {selectObject(row.object_id); D$("d-stage").scrollIntoView({behavior: "smooth", block: "nearest"});});
+      if (DET.sel) selectObject(DET.sel);
+    }
+
+    function renderCurve() {
+      const box = D$("d-curve"), r = DET.view.report, models = DET.meta.models;
+      if (!DET.curve.length) {box.innerHTML = "<p class='help'>No curve yet.</p>"; return;}
+      const W = 640, H = 280, L = 44, R = 92, T = 12, B = 34, pw = W - L - R, ph = H - T - B;
+      const x = (t) => L + t * pw, y = (v) => T + (1 - v) * ph;
+      const path = (pts, key) => pts.reduce((acc, p) => {
+        if (p[key] == null) return {d: acc.d, pen: false};
+        return {d: acc.d + `${acc.pen ? "L" : "M"}${x(p.threshold).toFixed(1)},${y(p[key]).toFixed(1)}`, pen: true};
+      }, {d: "", pen: false}).d;
+      const grid = [0, 0.25, 0.5, 0.75, 1].map((g) =>
+        `<line x1="${L}" x2="${L + pw}" y1="${y(g)}" y2="${y(g)}" style="stroke:var(--line)"/>` +
+        `<text x="${L - 6}" y="${y(g) + 4}" text-anchor="end" font-size="11" style="fill:var(--muted)">${g}</text>` +
+        `<text x="${x(g)}" y="${H - B + 16}" text-anchor="middle" font-size="11" style="fill:var(--muted)">${g}</text>`).join("");
+      const lines = models.map((m, i) => {
+        const pts = DET.curve.filter((p) => p.model === m);
+        const last = (key) => [...pts].reverse().find((p) => p[key] != null);
+        const lp = last("precision");
+        const label = (p, key, txt) => p ? `<text x="${Math.min(x(p.threshold), L + pw) + 6}" y="${y(p[key]) + 4}" font-size="11" style="fill:var(--text)">${dEsc(txt)}</text>` : "";
+        return `<path d="${path(pts, "precision")}" fill="none" style="stroke:${modelColor(i)}" stroke-width="2"/>` +
+          `<path d="${path(pts, "recall")}" fill="none" style="stroke:${modelColor(i)}" stroke-width="2" stroke-dasharray="6 4"/>` +
+          label(lp, "precision", `model ${m}`);
+      }).join("");
+      box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="precision and recall vs threshold">${grid}` +
+        `<line x1="${x(r.threshold)}" x2="${x(r.threshold)}" y1="${T}" y2="${T + ph}" style="stroke:var(--muted)" stroke-dasharray="2 3"/>` +
+        `${lines}<line id="d-cross" x1="0" x2="0" y1="${T}" y2="${T + ph}" style="stroke:var(--text)" visibility="hidden"/>` +
+        `<text x="${L + pw / 2}" y="${H - 2}" text-anchor="middle" font-size="11" style="fill:var(--muted)">score threshold</text>` +
+        `<rect id="d-hit" x="${L}" y="${T}" width="${pw}" height="${ph}" fill="transparent" style="cursor:crosshair"/></svg><div class="tip hidden" id="d-tip"></div>`;
+      D$("d-curve-legend").innerHTML = models.map((m, i) => `<span><i style="background:${modelColor(i)}"></i>model ${dEsc(m)}</span>`).join("") +
+        `<span>— precision · - - recall (rel.)</span>`;
+      const svg = box.querySelector("svg"), hit = D$("d-hit"), cross = D$("d-cross"), tip = D$("d-tip");
+      const at = (ev) => {
+        const pt = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(svg.getScreenCTM().inverse());
+        return Math.min(1, Math.max(0, Math.round(100 * (pt.x - L) / pw) / 100));
+      };
+      hit.onmousemove = (ev) => {
+        const t = at(ev);
+        cross.setAttribute("x1", x(t)); cross.setAttribute("x2", x(t)); cross.setAttribute("visibility", "visible");
+        const rows = models.map((m) => DET.curve.find((p) => p.model === m && Math.abs(p.threshold - t) < 1e-9))
+          .filter(Boolean).map((p) => `model ${dEsc(p.model)}: P ${dPct(p.precision)} · R ${dPct(p.recall)} · TP ${p.tp} · FP ${p.fp}`);
+        tip.innerHTML = `<b>score ≥ ${t.toFixed(2)}</b><br>${rows.join("<br>")}`;
+        tip.classList.remove("hidden");
+        const bb = box.getBoundingClientRect();
+        tip.style.left = `${Math.min(ev.clientX - bb.left + 12, bb.width - tip.offsetWidth - 4)}px`;
+        tip.style.top = `${ev.clientY - bb.top + 12}px`;
+      };
+      hit.onmouseleave = () => {cross.setAttribute("visibility", "hidden"); tip.classList.add("hidden");};
+      hit.onclick = (ev) => {const t = at(ev); D$("d-thr").value = D$("d-thr-n").value = t; scheduleView();};
+    }
+
+    // ---- review job & new run ----
+    async function startDetReview() {
+      const judge = chosenVlm();
+      if (!judge) {alert("Pick a VLM (provider:model)."); return;}
+      try {
+        await detApi("/api/det/review", {}, {judge, sweep: D$("d-sweep").checked, rejudge: D$("d-rejudge").checked});
+        watchDetReview(true);
+      } catch (err) {alert(err.message);}
+    }
+
+    async function watchDetReview(started = false) {
+      if (DET.polling || !DET.run) return;
+      DET.polling = true;
+      let saw = started;
+      try {
+        for (;;) {
+          const [job, prog] = await Promise.all([detApi("/api/det/job"), detApi("/api/det/progress")]);
+          const running = job.status === "running" || prog.status === "running";
+          if (!running) {
+            if (job.status === "error") alert(`review failed: ${job.error}`);
+            if (saw) await selectDetRun(DET.run);
+            return;
+          }
+          saw = true;
+          D$("d-review").disabled = true;
+          D$("d-progress").classList.remove("hidden");
+          loadDetSpend().catch(() => {});  // live cost of the running review
+          D$("d-progress").textContent = `Judging with ${prog.judge || "…"}: ${prog.done_units ?? 0}/${prog.total_units ?? "?"} sheets` +
+            `${prog.errors ? ` · ${prog.errors} failed` : ""}`;
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+      } finally {
+        DET.polling = false;
+        D$("d-review").disabled = false;
+        D$("d-progress").classList.add("hidden");
+      }
+    }
+
+    // `<run>_<model_id>.json` -> {run, model}; no underscore: the stem is the model.
+    function nameParts(path) {
+      const stem = String(path).split(/[\\/]/).pop().replace(/\.[^.]*$/, "");
+      const i = stem.indexOf("_");
+      return i > 0 && i < stem.length - 1 ? {run: stem.slice(0, i), model: stem.slice(i + 1)} : {run: "", model: stem};
+    }
+
+    // Upload a picked file (the browser cannot hand over its local path) and put the server
+    // path into `input`; resolves to that path, or null when nothing was picked.
+    function pickFile(accept, input) {
+      return new Promise((resolve) => {
+        const picker = document.createElement("input");
+        picker.type = "file"; picker.accept = accept;
+        picker.onchange = async () => {
+          const file = picker.files[0];
+          if (!file) return resolve(null);
+          D$("d-f-err").textContent = `uploading ${file.name}…`;
+          try {
+            const res = await fetch(`/api/det/upload?name=${encodeURIComponent(file.name)}`, {method: "POST", body: file});
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || res.statusText);
+            input.value = data.path; input.title = `picked: ${file.name}`;
+            D$("d-f-err").textContent = "";
+            resolve(data.path);
+          } catch (err) {D$("d-f-err").textContent = err.message; resolve(null);}
+        };
+        picker.click();
+      });
+    }
+
+    // Fill the row's alias and the run name from the file name, unless typed by hand.
+    function fillFromName(row) {
+      const path = row.querySelector(".path").value.trim();
+      if (!path) return;
+      const {run, model} = nameParts(path), alias = row.querySelector(".alias"), runInput = D$("d-f-run");
+      if (!alias.value || alias.dataset.auto) {alias.value = model; alias.dataset.auto = "1";}
+      if (run && (!runInput.value || runInput.dataset.auto)) {runInput.value = run; runInput.dataset.auto = "1";}
+    }
+
+    function addPredRow(alias = "", path = "") {
+      const row = document.createElement("div");
+      row.className = "pred bar";
+      row.style.padding = "0";
+      row.innerHTML = `<label>model <input class="alias" size="22" placeholder="alias (from file name)" value="${dEsc(alias)}"></label>` +
+        `<input class="path" size="56" placeholder="/path/to/&lt;run&gt;_&lt;model_id&gt;.json" value="${dEsc(path)}">` +
+        `<button class="plain pick" type="button">Choose file…</button>` +
+        `<button class="plain del" type="button" title="Remove this model">✕</button>`;
+      const aliasInput = row.querySelector(".alias");
+      aliasInput.oninput = () => delete aliasInput.dataset.auto;
+      row.querySelector(".path").onchange = () => fillFromName(row);
+      row.querySelector(".pick").onclick = async () => {if (await pickFile(".json,application/json", row.querySelector(".path"))) fillFromName(row);};
+      row.querySelector(".del").onclick = () => row.remove();
+      D$("d-f-preds").appendChild(row);
+    }
+
+    function openNewRun() {
+      D$("d-f-err").textContent = "";
+      D$("d-f-run").oninput = () => delete D$("d-f-run").dataset.auto;
+      if (!D$("d-f-preds").children.length) {addPredRow(); addPredRow();}
+      D$("d-dlg").showModal();
+    }
+
+    async function createRun() {
+      const preds = [...D$("d-f-preds").querySelectorAll(".pred")]
+        .map((el) => ({alias: el.querySelector(".alias").value.trim(), path: el.querySelector(".path").value.trim()}))
+        .filter((p) => p.path);
+      try {
+        const res = await detApi("/api/det/init", {det_run: null}, {run: D$("d-f-run").value.trim(), image: D$("d-f-image").value.trim(), preds});
+        D$("d-dlg").close();
+        fillRunPicker(await detApi("/api/det/runs", {det_run: null}));
+        await selectDetRun(res.run);
+      } catch (err) {D$("d-f-err").textContent = err.message;}
+    }
+  </script>
   <script>
     const $ = (id) => document.getElementById(id);
     const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
@@ -868,7 +1487,9 @@
 
     async function showTab(name) {
       document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
-      for (const t of ["crops", "brands", "log", "cost"]) $(`tab-${t}`).classList.toggle("hidden", t !== name);
+      for (const t of ["crops", "brands", "log", "cost", "det", "det-cost"]) $(`tab-${t}`).classList.toggle("hidden", t !== name);
+      if (name === "det") initDet().catch((err) => alert(err.message));
+      if (name === "det-cost") initDet().then(loadDetSpend).catch((err) => alert(err.message));
       if (name === "cost") {
         const s = await loadSpend();
         $("cost-summary").textContent = `This run ≈ ${usd(s.run_usd)} · all runs of this gallery ≈ ${usd(s.all_usd)}` +
@@ -1090,6 +1711,7 @@
     }
     document.addEventListener("keydown", (e) => {
       if ($("dlg").open || e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+      if ($("tab-crops").classList.contains("hidden")) return;  // crop hotkeys only on the Crops tab
       if (e.key === "ArrowRight" || e.key === "j") {sel = Math.min(items.length - 1, sel + 1); markSel();}
       else if (e.key === "ArrowLeft" || e.key === "k") {sel = Math.max(0, sel - 1); markSel();}
       else if (e.key === "ArrowDown") {e.preventDefault(); sel = Math.min(items.length - 1, sel + COLS); markSel();}
@@ -1103,7 +1725,20 @@
       else if (KEYS[e.key] && items[sel]) {e.preventDefault(); label(sel, KEYS[e.key]);}
     });
 
-    (async () => {initLayout(); loadRuns(); await loadMeta(); markRun(); poll(); setInterval(poll, 1000 * (meta.refresh_seconds || 10)); await initFilters(); await loadItems(); watchJob();})();
+    (async () => {
+      // `cleanup gallery ui` serves both tabs sets; `cleanup deteval ui` only Detections.
+      const mode = await (await fetch("/api/mode")).json();
+      if (mode.deteval) ["det-tabbtn", "det-cost-tabbtn"].forEach((id) => $(id).classList.remove("hidden"));
+      if (!mode.gallery) {
+        document.body.classList.add("det-only");
+        $("title").textContent = document.title = "Detection Eval";
+        $("det-cost-tabbtn").textContent = "Cost";
+        showTab("det");
+        return;
+      }
+      if (new URLSearchParams(location.search).get("det_run")) showTab("det");
+      initLayout(); loadRuns(); await loadMeta(); markRun(); poll(); setInterval(poll, 1000 * (meta.refresh_seconds || 10)); await initFilters(); await loadItems(); watchJob();
+    })();
   </script>
 </body>
 

@@ -5,6 +5,7 @@ run's events.jsonl (never rewritten), so the full history of every crop stays vi
 """
 
 import json
+import mimetypes
 import re
 import threading
 from collections.abc import Callable
@@ -19,6 +20,19 @@ from urllib.parse import parse_qs, urlparse
 import polars as pl
 import structlog
 
+from cleanup.deteval.api import (
+    det_config,
+    det_init,
+    det_judge_object,
+    det_meta,
+    det_progress,
+    det_review,
+    det_runs,
+    det_spend,
+    det_upload,
+    det_view,
+)
+from cleanup.deteval.config import DetEvalSettings
 from cleanup.gallery import jsonl
 from cleanup.gallery.brand_stats import brand_stats
 from cleanup.gallery.brands import load_catalog
@@ -34,6 +48,8 @@ from cleanup.gallery.run import load_run
 log = structlog.get_logger()
 
 SAFE_NAME = re.compile(r"^[A-Za-z0-9._%\-]+$")
+# Sub-folders of a detection-eval run the UI may load files from ("" = the run dir itself).
+DET_FILE_DIRS: tuple[str, ...] = ("", "crops", "montages", "report")
 DEFAULT_PAGE_SIZE = 60
 MAX_PAGE_SIZE = 500
 # judgements.jsonl field -> UI column.
@@ -401,6 +417,98 @@ class RunRegistry:
         return state
 
 
+@dataclass
+class DetRegistry:
+    """Detection-eval runs under `settings.runs_dir`; one background job (review) per run.
+
+    Views are computed from the run's files on every request (one image, a few hundred boxes),
+    so a review running in another process shows up on the next poll.
+    """
+
+    settings: DetEvalSettings
+    default: str | None = None
+    jobs: dict[str, Job] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def run(self, name: str | None) -> str:
+        """A valid, existing run name; ValueError otherwise."""
+        run: str = name or self.default or ""
+        if not SAFE_NAME.match(run) or not self.settings.run_paths(run).run_json.exists():
+            raise ValueError(f"unknown detection-eval run {run!r}")
+        return run
+
+    def job(self, run: str) -> Job:
+        """The run's job slot."""
+        with self.lock:
+            return self.jobs.setdefault(run, Job())
+
+
+def det_get(det: DetRegistry, path: str, query: dict[str, str]) -> Any:
+    """Read-only detection-eval API; KeyError for unknown paths."""
+    if path == "/api/det/runs":
+        return det_runs(det.settings)
+    if path == "/api/det/config":
+        return det_config(det.settings)
+    run: str = det.run(query.get("det_run"))
+    if path == "/api/det/meta":
+        return det_meta(det.settings, run)
+    if path == "/api/det/view":
+        try:
+            threshold: float = float(query.get("threshold") or det.settings.threshold)
+        except ValueError as exc:
+            raise ValueError("threshold must be a number") from exc
+        return det_view(
+            det.settings,
+            run,
+            judge=query.get("judge") or None,
+            threshold=min(1.0, max(0.0, threshold)),
+            with_curve=query.get("curve", "1") != "0",
+            strict=query.get("strict") == "1",
+        )
+    if path == "/api/det/progress":
+        return det_progress(det.settings, run)
+    if path == "/api/det/spend":
+        return det_spend(det.settings, run)
+    if path == "/api/det/job":
+        return det.job(run).snapshot()
+    raise KeyError(path)
+
+
+def det_post(det: DetRegistry, path: str, query: dict[str, str], body: dict[str, Any]) -> Any:
+    """Write endpoints of the detection-eval API; KeyError for unknown paths."""
+    if path == "/api/det/init":
+        return det_init(det.settings, body)
+    if path == "/api/det/judge_object":
+        return det_judge_object(det.settings, det.run(query.get("det_run")), body)
+    if path == "/api/det/review":
+        run: str = det.run(query.get("det_run"))
+        return start_job_on(det.job(run), "review", lambda _p: det_review(det.settings, run, body))
+    raise KeyError(path)
+
+
+def det_upload_route(det: DetRegistry | None, query: dict[str, str], raw: bytes) -> Any:
+    """Store a browser-picked file; KeyError (404) without detection eval."""
+    if det is None:
+        raise KeyError("/api/det/upload")
+    return det_upload(det.settings, name=query.get("name") or "upload", data=raw)
+
+
+def det_file(det: DetRegistry, path: str) -> Path | None:
+    """`/det/<run>/[<dir>/]<file>` -> the file, None when not allowed or missing."""
+    parts: list[str] = path.removeprefix("/det/").split("/")
+    if len(parts) not in (2, 3) or not all(SAFE_NAME.match(p) for p in parts):
+        return None
+    run, *sub, name = parts
+    if (sub[0] if sub else "") not in DET_FILE_DIRS:
+        return None
+    try:
+        root: Path = det.settings.run_paths(det.run(run)).root
+    except ValueError:
+        return None
+    file: Path = root.joinpath(*sub, name)
+    return file if file.is_file() and file.suffix != ".json" else None
+
+
 def api_runs(registry: RunRegistry) -> list[dict[str, Any]]:
     """Every run of the gallery, newest first, with size and review status."""
     rows: list[dict[str, Any]] = []
@@ -422,8 +530,14 @@ def api_runs(registry: RunRegistry) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda r: r["created_at"] or "", reverse=True)
 
 
-def make_handler(registry: RunRegistry) -> type[BaseHTTPRequestHandler]:
-    """Request handler; each request picks its run with `?run=` (default: the served run)."""
+def make_handler(
+    registry: RunRegistry | None, det: DetRegistry | None = None
+) -> type[BaseHTTPRequestHandler]:
+    """Request handler; each request picks its run with `?run=` (default: the served run).
+
+    Without a gallery `registry` only the detection-eval API is served; without `det` only
+    the gallery's. `/api/mode` tells the page which tabs to show.
+    """
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - stdlib name
@@ -436,6 +550,18 @@ def make_handler(registry: RunRegistry) -> type[BaseHTTPRequestHandler]:
             query: dict[str, str] = {k: v[-1] for k, v in parse_qs(url.query).items()}
             if url.path in ("/", "/index.html"):
                 return self.send_bytes(page(), "text/html; charset=utf-8")
+            if url.path == "/api/mode":
+                return self.send_json(
+                    {
+                        "gallery": registry is not None,
+                        "deteval": det is not None,
+                        "det_default_run": det.default if det else None,
+                    }
+                )
+            if url.path.startswith(("/api/det/", "/det/")):
+                return self.det_get(url.path, query)
+            if registry is None:
+                return self.send_error(HTTPStatus.NOT_FOUND)
             if url.path == "/api/runs":
                 return self.send_json(api_runs(registry))
             try:
@@ -467,12 +593,20 @@ def make_handler(registry: RunRegistry) -> type[BaseHTTPRequestHandler]:
             self.send_error(HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:  # noqa: N802 - stdlib name
-            """Write endpoints: add a label, re-run resolve."""
+            """Write endpoints: add a label, re-run resolve; detection-eval runs and uploads."""
             length: int = int(self.headers.get("Content-Length", 0))
-            body: dict[str, Any] = json.loads(self.rfile.read(length) or b"{}")
+            raw: bytes = self.rfile.read(length)
             url = urlparse(self.path)
             path: str = url.path
-            run: str | None = parse_qs(url.query).get("run", [None])[-1]
+            query: dict[str, str] = {k: v[-1] for k, v in parse_qs(url.query).items()}
+            if path == "/api/det/upload":  # raw file bytes, not JSON
+                return self.det_call(lambda: det_upload_route(det, query, raw))
+            body: dict[str, Any] = json.loads(raw or b"{}")
+            run: str | None = query.get("run")
+            if path.startswith("/api/det/"):
+                return self.det_post(path, query, body)
+            if registry is None:
+                return self.send_error(HTTPStatus.NOT_FOUND)
             try:
                 state: RunState = registry.get(run)
                 if path == "/api/label":
@@ -488,6 +622,38 @@ def make_handler(registry: RunRegistry) -> type[BaseHTTPRequestHandler]:
             except ValueError as exc:
                 return self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
             self.send_error(HTTPStatus.NOT_FOUND)
+
+        def det_get(self, path: str, query: dict[str, str]) -> None:
+            """Detection-eval reads: JSON API and run files (image, crops, montages, plots)."""
+            if det is None:
+                return self.send_error(HTTPStatus.NOT_FOUND)
+            if path.startswith("/det/"):
+                file: Path | None = det_file(det, path)
+                if file is None:
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+                kind: str = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+                return self.send_bytes(file.read_bytes(), kind)
+            try:
+                return self.send_json(det_get(det, path, query))
+            except KeyError:
+                return self.send_error(HTTPStatus.NOT_FOUND)
+            except (ValueError, FileNotFoundError) as exc:
+                return self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+
+        def det_post(self, path: str, query: dict[str, str], body: dict[str, Any]) -> None:
+            """Detection-eval writes: create a run, start a review."""
+            if det is None:
+                return self.send_error(HTTPStatus.NOT_FOUND)
+            return self.det_call(lambda: det_post(det, path, query, body))
+
+        def det_call(self, call: Callable[[], Any]) -> None:
+            """Send `call()` as JSON; 404 for unknown paths, 400 with the message on errors."""
+            try:
+                return self.send_json(call())
+            except KeyError:
+                return self.send_error(HTTPStatus.NOT_FOUND)
+            except (ValueError, FileNotFoundError) as exc:
+                return self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
 
         def send_json(self, data: Any, status: HTTPStatus = HTTPStatus.OK) -> None:
             """JSON response."""
@@ -795,7 +961,11 @@ def start_job(
 
     ValueError while another job of the run is running.
     """
-    job: Job = state.job
+    return start_job_on(state.job, kind, work)
+
+
+def start_job_on(job: Job, kind: str, work: Callable[[Progress], dict[str, Any]]) -> dict[str, Any]:
+    """Start `work` in a background thread as `job`; ValueError while it is running."""
     with job.lock:
         if job.status == "running":
             raise ValueError(f"{job.kind} is already running for this run; wait for it")
@@ -824,11 +994,28 @@ def api_job(state: RunState) -> dict[str, Any]:
 
 
 def serve(settings: GallerySettings, run: str, port: int) -> None:
-    """Serve the UI (opening on `run`; any run of the gallery can be picked) until interrupted."""
+    """Serve the UI (opening on `run`; any run of the gallery can be picked) until interrupted.
+
+    The Detections tab shows detection-eval runs from the default `CLEANUP_DETEVAL_RUNS_DIR`.
+    """
     registry = RunRegistry(settings=settings, default=run)
     state: RunState = registry.get(run)
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(registry))
+    det = DetRegistry(settings=DetEvalSettings())
     log.info("ui", url=f"http://127.0.0.1:{port}", run=run, crops=state.items.height)
+    listen(make_handler(registry, det), port)
+
+
+def serve_deteval(settings: DetEvalSettings, run: str | None, port: int) -> None:
+    """Serve the UI with only the Detections tab (no gallery needed) until interrupted."""
+    runs: list[dict[str, Any]] = det_runs(settings)
+    default: str | None = run or (runs[0]["run"] if runs else None)
+    log.info("ui", url=f"http://127.0.0.1:{port}", runs_dir=str(settings.runs_dir), run=default)
+    listen(make_handler(None, DetRegistry(settings=settings, default=default)), port)
+
+
+def listen(handler: type[BaseHTTPRequestHandler], port: int) -> None:
+    """Serve on 127.0.0.1:`port` until Ctrl-C."""
+    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

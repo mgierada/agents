@@ -16,7 +16,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import polars as pl
 import structlog
@@ -56,6 +56,34 @@ RETRYABLE_ERRORS: tuple[type[Exception], ...] = (
     ValidationError,
     OutputParserException,
 )
+
+
+class Unit(Protocol):
+    """One judge call's worth of items; what `run_parallel` and `ProgressTracker` need."""
+
+    @property
+    def unit_id(self) -> str:
+        """Stable, filename-safe id."""
+        ...
+
+    @property
+    def crop_ids(self) -> tuple[str, ...]:
+        """Ids of the items judged in this call, in tile order."""
+        ...
+
+
+class ReviewLogs(Protocol):
+    """Append-only logs `run_parallel` writes to."""
+
+    @property
+    def judgements(self) -> Path:
+        """Per-item verdicts."""
+        ...
+
+    @property
+    def units(self) -> Path:
+        """Per-call rows."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -430,11 +458,11 @@ def tile_rows(
     ]
 
 
-def run_parallel(
-    units: list[ReviewUnit],
-    reviewer: Callable[[ReviewUnit], tuple[list[dict[str, Any]], dict[str, Any]]],
+def run_parallel[U: Unit](
+    units: list[U],
+    reviewer: Callable[[U], tuple[list[dict[str, Any]], dict[str, Any]]],
     workers: int,
-    paths: RunPaths,
+    paths: ReviewLogs,
     tracker: "ProgressTracker | None" = None,
 ) -> None:
     """Review units concurrently, appending results as each one finishes.
@@ -444,7 +472,7 @@ def run_parallel(
     re-raised. Without this the pool would keep working through the whole queue.
     """
 
-    def tracked(unit: ReviewUnit) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    def tracked(unit: U) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         if tracker is not None:
             tracker.start(unit)
         return reviewer(unit)
@@ -514,7 +542,7 @@ class ProgressTracker:
             },
         )
 
-    def start(self, unit: "ReviewUnit") -> None:
+    def start(self, unit: Unit) -> None:
         """A worker began judging `unit`."""
         with self.lock:
             self.judging[unit.unit_id] = list(unit.crop_ids)

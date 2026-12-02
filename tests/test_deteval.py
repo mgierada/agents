@@ -1,0 +1,661 @@
+"""deteval: schema, grouping, review with a fake judge, metrics, report gates, UI API."""
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import polars as pl
+import pytest
+from langchain_core.messages import BaseMessage
+from langchain_core.runnables import RunnableLambda
+from pydantic import BaseModel, ValidationError
+from typer.testing import CliRunner
+
+import cleanup.deteval.review as det_review
+from cleanup.cli import app
+from cleanup.deteval.api import (
+    det_init,
+    det_judge_object,
+    det_meta,
+    det_runs,
+    det_spend,
+    det_upload,
+    det_view,
+    ui_preds,
+)
+from cleanup.deteval.build import guess_image, load_predictions, load_run, name_parts
+from cleanup.deteval.config import DetEvalSettings
+from cleanup.deteval.judge import (
+    MissedLogo,
+    ObjectVerdict,
+    SheetVerdict,
+    SweepVerdict,
+)
+from cleanup.deteval.metrics import ModelMetrics, evaluate
+from cleanup.deteval.report import Gates, gate_failures, write_report
+from cleanup.deteval.review import DetReviewScope, judge_object, review_run
+from cleanup.deteval.schema import PredictionFile
+from cleanup.gallery import jsonl
+from cleanup.gallery.server import DetRegistry, det_file, det_get
+from tests.conftest import write_image
+
+WIDTH, HEIGHT = 200, 100
+# (x1, y1, x2, y2, score, label)
+type BoxSpec = tuple[float, float, float, float, float, str]
+MODEL_A: list[BoxSpec] = [
+    (10, 10, 50, 40, 0.9, "ampm"),
+    (11, 10, 50, 40, 0.3, "ampm"),  # second box on the same thing: duplicate
+    (100, 10, 140, 40, 0.6, "logo"),
+    (150, 60, 190, 90, 0.2, "sunoco"),  # judged not a logo
+]
+MODEL_B: list[BoxSpec] = [
+    (10, 10, 49, 41, 0.8, "logo"),  # same object as A's ampm
+    (60, 60, 90, 90, 0.7, "nascar"),  # only B finds it
+    (150, 60, 190, 90, 0.15, "goodyear"),
+]
+# Fake judge: first matching candidate decides the verdict.
+VERDICTS: dict[str, tuple[str, str]] = {
+    "ampm": ("identified", "AM PM"),
+    "nascar": ("identified", "Nascar"),
+    "logo": ("unrecognisable", ""),
+}
+
+
+def prediction_json(model_id: str, boxes: list[BoxSpec]) -> dict[str, Any]:
+    """A prediction file in the exporter's format."""
+    return {
+        "model_id": model_id,
+        "frames": [
+            {
+                "width": WIDTH,
+                "height": HEIGHT,
+                "file": "/tmp/x.jpg",
+                "detections": [
+                    {
+                        "model_id": model_id,
+                        "bbox": {"coords": [x1, y1, x2, y2]},
+                        "score": score,
+                        "label": label,
+                        "is_logo": True,
+                    }
+                    for x1, y1, x2, y2, score, label in boxes
+                ],
+            }
+        ],
+    }
+
+
+@pytest.fixture
+def inputs(tmp_path: Path) -> dict[str, Path]:
+    """Image and two prediction files."""
+    rng = np.random.default_rng(0)
+    image: Path = write_image(
+        tmp_path / "in" / "scene.jpg", rng.integers(0, 256, (HEIGHT, WIDTH, 3), dtype=np.uint8)
+    )
+    a: Path = tmp_path / "in" / "a.json"
+    b: Path = tmp_path / "in" / "b.json"
+    a.write_text(json.dumps(prediction_json("aaa", MODEL_A)))
+    b.write_text(json.dumps(prediction_json("bbb", MODEL_B)))
+    return {"image": image, "a": a, "b": b}
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> DetEvalSettings:
+    """Settings writing runs under tmp_path."""
+    return DetEvalSettings(runs_dir=tmp_path / "runs", review_workers=2, montage_size=3)
+
+
+def message_text(message: BaseMessage) -> str:
+    """Text blocks of a message, joined."""
+    blocks: list[Any] = message.content if isinstance(message.content, list) else []
+    return "\n".join(b["text"] for b in blocks if isinstance(b, dict) and b["type"] == "text")
+
+
+def fake_crop_judge(messages: list[BaseMessage]) -> SheetVerdict:
+    """Verdict per tile from the candidate lines `n: label, label`."""
+    tiles: list[ObjectVerdict] = []
+    for n, labels in re.findall(r"^(\d+): (.+)$", message_text(messages[1]), flags=re.MULTILINE):
+        verdict, brand = next(
+            (VERDICTS[c] for c in labels.split(", ") if c in VERDICTS), ("not_a_logo", "")
+        )
+        tiles.append(
+            ObjectVerdict.model_validate(
+                {
+                    "tile": int(n),
+                    "verdict": verdict,
+                    "brand": brand,
+                    "visible_text": "",
+                    "confidence": "high",
+                }
+            )  # fmt: skip
+        )
+    return SheetVerdict(tiles=tiles)
+
+
+def fake_sweep_judge(messages: list[BaseMessage]) -> SweepVerdict:
+    """One logo outside every box, one on top of the ampm box (covered)."""
+    return SweepVerdict(
+        missed=[
+            MissedLogo(
+                brand="Shell", visible_text="", x1=0.0, y1=0.7, x2=0.04, y2=0.95, confidence="high"
+            ),
+            MissedLogo(
+                brand="ampm", visible_text="", x1=0.05, y1=0.1, x2=0.25, y2=0.4, confidence="high"
+            ),
+        ]
+    )
+
+
+def fake_build_chain(spec: str, schema: type[BaseModel], effort: str = "low") -> Any:
+    """Stand-in for llm.build_chain: no model calls."""
+    return RunnableLambda(fake_sweep_judge if schema is SweepVerdict else fake_crop_judge)
+
+
+@pytest.fixture
+def fake_judge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Route deteval reviews to the fake judges."""
+    monkeypatch.setattr(det_review, "build_chain", fake_build_chain)
+
+
+def init(
+    settings: DetEvalSettings, inputs: dict[str, Path], run: str = "r1", keep_generic: bool = True
+) -> None:
+    """Create run `run` from the fixture inputs via the CLI.
+
+    Most tests keep the generic `logo` boxes, so generic-label scoring stays covered.
+    """
+    result = CliRunner().invoke(
+        app,
+        [
+            "deteval", "init", "--run", run, "--image", str(inputs["image"]),
+            "--pred", f"a={inputs['a']}", "--pred", f"b={inputs['b']}",
+            "--runs-dir", str(settings.runs_dir),
+            *(["--keep-generic"] if keep_generic else []),
+        ],
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+
+
+def by_model(metrics: list[ModelMetrics]) -> dict[str, ModelMetrics]:
+    """Metrics keyed by model alias."""
+    return {m.model: m for m in metrics}
+
+
+# ---- schema -----------------------------------------------------------------------------
+
+
+def test_schema_accepts_exporter_format() -> None:
+    parsed = PredictionFile.model_validate(prediction_json("aaa", MODEL_A))
+
+    assert len(parsed.frames[0].detections) == len(MODEL_A)
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (lambda d: d["frames"][0]["detections"][0]["bbox"].update(coords=[50, 10, 10, 40]),
+         "no area"),
+        (lambda d: d["frames"][0]["detections"][0]["bbox"].update(coords=[10, 10, 260, 40]),
+         "outside"),
+        (lambda d: d["frames"][0]["detections"][0].update(model_id="other"), "other models"),
+        (lambda d: d["frames"][0]["detections"][0].update(score=1.5), "less than or equal"),
+        (lambda d: d["frames"][0]["detections"][0].update(extra=1), "Extra inputs"),
+        (lambda d: d.update(frames=[]), "at least 1"),
+    ],
+)  # fmt: skip
+def test_schema_rejects_bad_input(mutate: Any, message: str) -> None:
+    data: dict[str, Any] = prediction_json("aaa", MODEL_A)
+    mutate(data)
+
+    with pytest.raises(ValidationError, match=message):
+        PredictionFile.model_validate(data)
+
+
+# ---- init ---------------------------------------------------------------------------------
+
+
+def test_init_groups_boxes_into_objects(settings: DetEvalSettings, inputs: dict[str, Path]) -> None:
+    init(settings, inputs)
+    loaded = load_run(settings, "r1")
+
+    candidates: dict[str, list[str]] = dict(
+        loaded.objects.select("object_id", "candidates").iter_rows()
+    )
+    assert candidates == {
+        "o000": ["ampm", "logo"],
+        "o001": ["nascar"],
+        "o002": ["logo"],
+        "o003": ["sunoco", "goodyear"],
+    }
+    duplicates: list[str] = loaded.detections.filter("duplicate")["det_id"].to_list()
+    assert duplicates == ["a-001"]
+    assert sorted(p.name for p in loaded.paths.crops.iterdir()) == [f"o00{i}.jpg" for i in range(4)]
+    assert (loaded.paths.predictions / "a.json").exists()
+
+
+def test_init_rejects_image_of_another_size(
+    settings: DetEvalSettings, inputs: dict[str, Path]
+) -> None:
+    write_image(inputs["image"], np.zeros((50, 50, 3), dtype=np.uint8))
+
+    result = CliRunner().invoke(
+        app,
+        ["deteval", "init", "--run", "r1", "--image", str(inputs["image"]),
+         "--pred", f"a={inputs['a']}", "--runs-dir", str(settings.runs_dir)],
+    )  # fmt: skip
+
+    assert result.exit_code != 0
+    assert "wrong image" in str(result.exception)
+
+
+def test_init_refuses_bad_pred_option(settings: DetEvalSettings, inputs: dict[str, Path]) -> None:
+    result = CliRunner().invoke(
+        app,
+        ["deteval", "init", "--run", "r1", "--image", str(inputs["image"]),
+         "--pred", f"b@d={inputs['a']}", "--runs-dir", str(settings.runs_dir)],
+    )  # fmt: skip
+
+    assert result.exit_code != 0
+    assert "letters, digits" in result.output
+
+
+# ---- file names, empty exports, UI run creation -------------------------------------------
+
+RUN_ID = "646864fa6a4a48b79af7fb1780312c4d"
+HI_ID = "b3a67eb87d6642c19653fba4bc9e2f1c"
+LO_ID = "8baece93d3254f4bbba644c5ec89929d"
+
+
+@pytest.fixture
+def named_inputs(inputs: dict[str, Path]) -> dict[str, Path]:
+    """Exporter-style names `<run>_<model_id>.json`; the low-recall file found nothing and
+    so has neither model_id nor detections (as the exporter writes it)."""
+    root: Path = inputs["a"].parent
+    hi: Path = root / f"{RUN_ID}_{HI_ID}.json"
+    hi.write_text(json.dumps(prediction_json(HI_ID, MODEL_A)))
+    lo: Path = root / f"{RUN_ID}_{LO_ID}.json"
+    lo.write_text(json.dumps({"frames": [{"width": WIDTH, "height": HEIGHT, "file": "x.jpg"}]}))
+    image: Path = inputs["image"].rename(root / f"{RUN_ID}_{HI_ID}.jpg")
+    return {"hi": hi, "lo": lo, "image": image}
+
+
+def test_name_parts() -> None:
+    assert name_parts(Path(f"/x/{RUN_ID}_{LO_ID}.json")) == name_parts(
+        Path(f"{RUN_ID}_{LO_ID}.json")
+    )
+    assert name_parts(Path(f"{RUN_ID}_{LO_ID}.json")).run == RUN_ID
+    assert name_parts(Path(f"{RUN_ID}_{LO_ID}.json")).model_id == LO_ID
+    assert (name_parts(Path("plain.json")).run, name_parts(Path("plain.json")).model_id) == (
+        "",
+        "plain",
+    )
+
+
+def test_empty_export_takes_model_id_from_file_name(named_inputs: dict[str, Path]) -> None:
+    parsed: PredictionFile = load_predictions(named_inputs["lo"])
+
+    assert parsed.model_id == LO_ID
+    assert parsed.frames[0].detections == []
+
+
+def test_cli_init_without_run_or_aliases(
+    settings: DetEvalSettings, named_inputs: dict[str, Path]
+) -> None:
+    result = CliRunner().invoke(
+        app,
+        ["deteval", "init", "--image", str(named_inputs["image"]),
+         "--pred", str(named_inputs["hi"]), "--pred", str(named_inputs["lo"]),
+         "--runs-dir", str(settings.runs_dir)],
+    )  # fmt: skip
+
+    assert result.exit_code == 0, result.output
+    loaded = load_run(settings, RUN_ID)
+    assert loaded.models == [HI_ID, LO_ID]
+    assert loaded.detections["model"].unique().to_list() == [HI_ID]
+
+
+def test_ui_init_guesses_run_aliases_and_image(
+    settings: DetEvalSettings, named_inputs: dict[str, Path]
+) -> None:
+    rows: list[dict[str, str]] = [
+        {"alias": "", "path": str(named_inputs["hi"])},
+        {"alias": "lo", "path": str(named_inputs["lo"])},
+        {"alias": "", "path": ""},  # an empty row left in the dialog
+    ]
+
+    result: dict[str, Any] = det_init(settings, {"run": "", "image": "", "preds": rows})
+
+    assert result["run"] == RUN_ID
+    assert load_run(settings, RUN_ID).models == [HI_ID, "lo"]
+    assert guess_image([named_inputs["hi"]]) == named_inputs["image"]
+
+
+def test_ui_preds_rejects_duplicates_and_empty() -> None:
+    with pytest.raises(ValueError, match="used twice"):
+        ui_preds([{"alias": "a", "path": "x.json"}, {"alias": "a", "path": "y.json"}])
+    with pytest.raises(ValueError, match="at least one"):
+        ui_preds([{"alias": "a", "path": ""}])
+
+
+def test_upload_keeps_file_name(settings: DetEvalSettings) -> None:
+    stored: dict[str, Any] = det_upload(settings, name=f"../{RUN_ID}_{HI_ID}.json", data=b"{}")
+
+    path = Path(stored["path"])
+    assert path.name == f"{RUN_ID}_{HI_ID}.json"
+    assert path.is_relative_to(settings.runs_dir.resolve() / "_uploads")
+    assert det_runs(settings) == []  # uploads are not runs
+    with pytest.raises(ValueError, match="empty"):
+        det_upload(settings, name="x.json", data=b"")
+
+
+# ---- review + metrics -------------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_review_is_resumable_and_logs_spend(
+    settings: DetEvalSettings, inputs: dict[str, Path]
+) -> None:
+    init(settings, inputs)
+
+    review_run(settings, "r1", DetReviewScope())
+    again: dict[str, int] = review_run(settings, "r1", DetReviewScope())
+
+    paths = settings.run_paths("r1")
+    assert len(jsonl.read(paths.judgements)) == 4
+    assert again == {}
+    assert len(jsonl.read(paths.review_log)) == 1
+    assert json.loads(paths.progress.read_text())["status"] == "finished"
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_metrics_at_threshold(settings: DetEvalSettings, inputs: dict[str, Path]) -> None:
+    init(settings, inputs)
+    review_run(settings, "r1", DetReviewScope())
+
+    report, _, _ = evaluate(load_run(settings, "r1"), None, 0.25, ("logo",), with_curve=False)
+    m: dict[str, ModelMetrics] = by_model(report.models)
+
+    a, b = m["a"], m["b"]
+    assert (a.tp, a.fp, a.fp_duplicate, a.fn, a.tn) == (2, 1, 1, 1, 1)
+    assert (b.tp, b.fp, b.fn, b.tn) == (2, 0, 1, 1)
+    assert a.precision == pytest.approx(2 / 3)
+    assert b.precision == 1.0
+    assert (a.brand_correct, a.brand_wrong, a.brand_unknown, a.brand_generic) == (1, 0, 0, 1)
+    assert (b.brand_correct, b.brand_generic) == (1, 1)
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_strict_counts_named_box_on_unrecognisable_logo_as_fp(
+    settings: DetEvalSettings, inputs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(VERDICTS, "nascar", ("unrecognisable", ""))
+    init(settings, inputs)
+    review_run(settings, "r1", DetReviewScope())
+    loaded = load_run(settings, "r1")
+
+    lenient, _, _ = evaluate(loaded, None, 0.25, ("logo",), with_curve=False)
+    strict, dets, _ = evaluate(loaded, None, 0.25, ("logo",), with_curve=False, strict=True)
+
+    b, strict_b = by_model(lenient.models)["b"], by_model(strict.models)["b"]
+    assert (b.tp, b.fp, b.brand_unknown) == (2, 0, 1)
+    assert (strict_b.tp, strict_b.fp, strict_b.fn, strict_b.brand_unknown) == (1, 1, 1, 0)
+    assert dets.filter(pl.col("label") == "nascar")["status"].to_list() == ["fp"]
+    # A's only box there is generic ('logo'): no brand claim, still TP.
+    assert by_model(strict.models)["a"].tp == by_model(lenient.models)["a"].tp
+    assert strict.strict and not lenient.strict
+
+    _, out = write_report(
+        settings.model_copy(update={"strict_unrecognisable": True}), "r1", None, 0.25
+    )
+    assert "**strict**" in (out / "report.md").read_text()
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_low_threshold_turns_tn_into_fp(settings: DetEvalSettings, inputs: dict[str, Path]) -> None:
+    init(settings, inputs)
+    review_run(settings, "r1", DetReviewScope())
+
+    report, _, _ = evaluate(load_run(settings, "r1"), None, 0.1, ("logo",), with_curve=False)
+    a: ModelMetrics = by_model(report.models)["a"]
+
+    assert (a.fp, a.tn) == (2, 0)
+    assert a.fpr == 1.0
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_sweep_misses_count_as_fn_for_every_model(
+    settings: DetEvalSettings, inputs: dict[str, Path]
+) -> None:
+    init(settings, inputs)
+    review_run(settings, "r1", DetReviewScope(sweep=True))
+
+    report, _, _ = evaluate(load_run(settings, "r1"), None, 0.25, ("logo",), with_curve=False)
+
+    assert report.sweep_done
+    assert report.n_sweep_missed == 1  # the second logo sits on the ampm box
+    assert {m.model: (m.fn, m.fn_sweep) for m in report.models} == {"a": (2, 1), "b": (2, 1)}
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_unjudged_objects_are_not_counted(
+    settings: DetEvalSettings, inputs: dict[str, Path]
+) -> None:
+    init(settings, inputs)
+
+    report, _, _ = evaluate(load_run(settings, "r1"), None, 0.25, ("logo",), with_curve=False)
+
+    assert report.judge is None
+    assert all(m.tp == m.fp - m.fp_duplicate == m.fn == m.tn == 0 for m in report.models)
+    assert by_model(report.models)["a"].unjudged == 4
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_second_judge_is_scored_separately_and_compared(
+    settings: DetEvalSettings, inputs: dict[str, Path]
+) -> None:
+    init(settings, inputs)
+    review_run(settings, "r1", DetReviewScope())
+    other: DetEvalSettings = settings.model_copy(update={"judge": "ollama:other"})
+    review_run(other, "r1", DetReviewScope())
+
+    report, _, _ = evaluate(load_run(settings, "r1"), None, 0.25, ("logo",), with_curve=False)
+
+    assert report.judge == "ollama:other"
+    assert report.judges == [settings.judge, "ollama:other"]
+    assert report.agreement[0].objects == 4
+    assert report.agreement[0].brand_agree == 1.0
+
+
+# ---- report / CI ------------------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_report_writes_files_and_ci_summary(
+    settings: DetEvalSettings,
+    inputs: dict[str, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    summary: Path = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    init(settings, inputs)
+    review_run(settings, "r1", DetReviewScope())
+
+    report, out = write_report(settings, "r1", None, 0.25)
+
+    assert {p.name for p in out.iterdir()} >= {
+        "metrics.json", "report.md", "counts.png", "precision_recall.png",
+        "overlay_a.jpg", "overlay_b.jpg",
+    }  # fmt: skip
+    assert len(report.curve) == 2 * 101
+    assert "| a |" in summary.read_text()
+
+
+def test_gates() -> None:
+    def metrics(model: str, precision: float | None, recall: float | None) -> ModelMetrics:
+        zero: dict[str, int] = dict.fromkeys(
+            ["emitted", "tp", "fp", "fp_duplicate", "fn", "fn_sweep", "tn", "unjudged",
+             "brand_correct", "brand_wrong", "brand_unknown", "brand_generic"], 0
+        )  # fmt: skip
+        return ModelMetrics(
+            model=model, threshold=0.25, precision=precision, recall=recall, f1=None,
+            fp_share=None, fpr=None, brand_precision=None, **zero,
+        )  # fmt: skip
+
+    report: Any = type("R", (), {"models": [metrics("a", 0.6, 0.9), metrics("b", None, 0.2)]})
+
+    assert gate_failures(report, Gates(min_precision=0.5)) == ["b: precision n/a < 0.500"]
+    assert gate_failures(report, Gates(min_recall=0.5, models=("a",))) == []
+    assert len(gate_failures(report, Gates(min_precision=0.7, min_recall=0.5))) == 3
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_cli_run_exits_1_when_gate_fails(
+    settings: DetEvalSettings, inputs: dict[str, Path]
+) -> None:
+    args: list[str] = [
+        "deteval", "run", "--run", "ci", "--image", str(inputs["image"]),
+        "--pred", f"a={inputs['a']}", "--pred", f"b={inputs['b']}",
+        "--runs-dir", str(settings.runs_dir),
+    ]  # fmt: skip
+
+    failed = CliRunner().invoke(app, [*args, "--fail-under-precision", "0.9"])
+    passed = CliRunner().invoke(app, [*args, "--fail-under-precision", "0.9", "--gate-models", "b"])
+
+    assert failed.exit_code == 1
+    assert "a: precision 0.500 < 0.900" in failed.output  # logo boxes dropped by default
+    assert passed.exit_code == 0, passed.output
+
+
+# ---- UI API ------------------------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_ui_view_and_files(settings: DetEvalSettings, inputs: dict[str, Path]) -> None:
+    init(settings, inputs)
+    review_run(settings, "r1", DetReviewScope())
+    det = DetRegistry(settings=settings)
+
+    view: dict[str, Any] = det_view(settings, "r1", None, 0.25, with_curve=False)
+    meta: dict[str, Any] = det_meta(settings, "r1")
+
+    assert [r["run"] for r in det_runs(settings)] == ["r1"]
+    assert meta["models"] == ["a", "b"]
+    first: dict[str, Any] = view["objects"][0]
+    assert first["statuses"] == {"a": "tp", "b": "tp"}
+    assert first["verdict"]["brand"] == "AM PM"
+    assert view["image"] == "/det/r1/image.jpg"
+    assert det_file(det, "/det/r1/image.jpg") is not None
+    assert det_file(det, "/det/r1/crops/o000.jpg") is not None
+    assert det_file(det, "/det/r1/run.json") is None
+    assert det_file(det, "/det/r1/../r1/image.jpg") is None
+    assert det_file(det, "/det/nope/image.jpg") is None
+    with pytest.raises(ValueError, match="unknown"):
+        det_get(det, "/api/det/meta", {"det_run": "../etc"})
+
+
+def test_ui_config_lists_judges_without_any_run(settings: DetEvalSettings) -> None:
+    config: dict[str, Any] = det_get(DetRegistry(settings=settings), "/api/det/config", {})
+
+    assert not settings.runs_dir.exists()
+    assert config["judges"][0] == settings.judge == config["default_judge"]
+    assert len(config["judges"]) > 1
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_generic_labels_are_dropped_by_default(
+    settings: DetEvalSettings, inputs: dict[str, Path]
+) -> None:
+    init(settings, inputs, keep_generic=False)
+    review_run(settings, "r1", DetReviewScope())
+    loaded = load_run(settings, "r1")
+
+    report, _, objs = evaluate(loaded, None, 0.25, ("logo",), with_curve=False)
+    m: dict[str, ModelMetrics] = by_model(report.models)
+
+    assert "logo" not in loaded.detections["label"].to_list()
+    assert loaded.meta["n_generic_dropped"] == {"a": 1, "b": 1}
+    assert dict(loaded.objects.select("object_id", "candidates").iter_rows()) == {
+        "o000": ["ampm"],
+        "o001": ["nascar"],
+        "o002": ["sunoco", "goodyear"],
+    }
+    a, b = m["a"], m["b"]
+    assert (a.tp, a.fp, a.fp_duplicate, a.fn, a.tn) == (1, 1, 1, 1, 1)
+    # B only said "logo" on the ampm object: unidentified, so B missed it.
+    assert (b.tp, b.fp, b.fn, b.tn) == (1, 0, 1, 1)
+    status: dict[tuple[str, str], str] = {(o, mo): st for o, mo, st in objs.iter_rows()}
+    assert status[("o000", "b")] == "fn"
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_judge_one_object_by_hand(settings: DetEvalSettings, inputs: dict[str, Path]) -> None:
+    init(settings, inputs)
+    review_run(settings, "r1", DetReviewScope())
+    other: DetEvalSettings = settings.model_copy(update={"judge": "ollama:other"})
+
+    verdict: dict[str, Any] = judge_object(other, "r1", "o001")
+    report, _, _ = evaluate(load_run(settings, "r1"), None, 0.25, ("logo",), with_curve=False)
+
+    paths = settings.run_paths("r1")
+    assert (verdict["object_id"], verdict["brand"], verdict["judge"]) == (
+        "o001",
+        "Nascar",
+        "ollama:other",
+    )
+    assert jsonl.read(paths.review_log)[-1]["scope"] == {"source": "ui", "object_id": "o001"}
+    # One crop from another VLM does not replace the full review as ground truth.
+    assert report.judge == settings.judge
+    assert report.judges == [settings.judge, "ollama:other"]
+    with pytest.raises(ValueError, match="unknown object"):
+        judge_object(other, "r1", "o999")
+
+
+def test_judge_one_reports_setup_errors(
+    settings: DetEvalSettings, inputs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    init(settings, inputs)
+
+    def no_credentials(**_: Any) -> Any:
+        raise RuntimeError("no API key")
+
+    monkeypatch.setattr(det_review, "build_chain", no_credentials)
+
+    with pytest.raises(ValueError, match="no API key"):
+        det_judge_object(settings, "r1", {"object_id": "o000", "judge": "claude:x"})
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_spend_is_tracked_like_the_gallery(
+    settings: DetEvalSettings, inputs: dict[str, Path]
+) -> None:
+    init(settings, inputs)
+    review_run(settings, "r1", DetReviewScope())
+    det_upload(settings, name="x.json", data=b"{}")  # _uploads/ must not break the scan
+    usage: dict[str, int] = {"requests": 2, "input_tokens": 1_000_000, "output_tokens": 1_000_000}
+    jsonl.append(
+        settings.run_paths("r1").review_log,
+        [{"ts": jsonl.now(), "judge": "claude:claude-haiku-5-5", "units": 2, "usage": usage}],
+    )
+
+    spend: dict[str, Any] = det_spend(settings, "r1")
+    _, out = write_report(settings, "r1", None, 0.25)
+
+    assert spend["run_usd"] == pytest.approx(0.10 + 0.50)  # haiku: $0.10 in, $0.50 out per 1M
+    assert spend["all_usd"] == spend["run_usd"]
+    assert len(spend["recent"]) == 2  # the fake review (no tokens) and the one above
+    assert "judge spend ≈ $0.6000" in (out / "report.md").read_text()
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_cli_review_prints_spend(settings: DetEvalSettings, inputs: dict[str, Path]) -> None:
+    init(settings, inputs)
+
+    result = CliRunner().invoke(
+        app, ["deteval", "review", "--run", "r1", "--runs-dir", str(settings.runs_dir)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "spend: this review ~$0.0000 · run ~$0.0000 · all runs ~$0.0000" in result.output

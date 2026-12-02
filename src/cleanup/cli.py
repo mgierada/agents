@@ -6,6 +6,7 @@ from dotenv import find_dotenv, load_dotenv
 
 from cleanup.config import Settings
 from cleanup.console import configure_logging
+from cleanup.deteval.cli import app as deteval_app
 from cleanup.gallery.cli import app as gallery_app
 from cleanup.graph import build_graph
 from cleanup.judge import Judge
@@ -13,11 +14,12 @@ from cleanup.vlm import vlm_judge
 
 app = typer.Typer(no_args_is_help=True)
 app.add_typer(gallery_app, name="gallery")
+app.add_typer(deteval_app, name="deteval")
 
 
 @app.callback()
 def main() -> None:
-    """Clean YOLO datasets and audit logo galleries."""
+    """Clean YOLO datasets, audit logo galleries and judge detector outputs."""
     load_env()
 
 

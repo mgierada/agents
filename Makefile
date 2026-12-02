@@ -20,9 +20,15 @@ JUDGE ?= bedrock-converse:global.anthropic.claude-haiku-5-5
 # NAME is required by targets writing a new dir next to the gallery.
 require-name = $(if $(NAME),,$(error NAME is required, e.g. make $@ NAME=<new dir name>))
 GARGS = --gallery-dir $(GALLERY) --target-list $(TARGETS)
+# detection eval: IMAGE (path or URL), PREDS="hi=a.json lo=b.json"
+DRUN ?= det
+DJUDGE ?= claude:claude-haiku-5-5
+THRESHOLD ?= 0.25
+DPREDS = $(foreach p,$(PREDS),--pred $(p))
 
 .DEFAULT_GOAL := help
 .PHONY: help install run dry-run run-vlm ollama-serve ollama-pull graph stats lint format typecheck test check clean clean-output \
+	deteval-init deteval-review deteval-report deteval-run deteval-ui \
 	gallery-calib gallery-review gallery-resolve gallery-calibrate gallery-plot gallery-ui gallery-refine gallery-clean-labels
 
 help: ## Show available targets
@@ -71,6 +77,22 @@ gallery-plot: ## Gallery: calibration charts (PNG) into RUN/plots/
 
 gallery-ui: ## Gallery: label/review UI for RUN on http://127.0.0.1:8765
 	uv run cleanup gallery ui --run $(RUN) $(GARGS)
+
+deteval-init: ## Det eval: new run DRUN from IMAGE and PREDS="a=x.json b=y.json"
+	uv run cleanup deteval init --run $(DRUN) --image $(IMAGE) $(DPREDS)
+
+deteval-review: ## Det eval: VLM verdict per object (DJUDGE=..., ARGS="--sweep --rejudge")
+	uv run cleanup deteval review --run $(DRUN) --judge $(DJUDGE) $(ARGS)
+
+deteval-report: ## Det eval: TP/FP/FN/TN report at THRESHOLD (ARGS="--fail-under-precision 0.8")
+	uv run cleanup deteval report --run $(DRUN) --threshold $(THRESHOLD) $(ARGS)
+
+deteval-run: ## Det eval for CI: init + review + report (IMAGE, PREDS, ARGS for gates)
+	uv run cleanup deteval run --run $(DRUN) --image $(IMAGE) $(DPREDS) --judge $(DJUDGE) \
+		--threshold $(THRESHOLD) $(ARGS)
+
+deteval-ui: ## Det eval: Detections UI on http://127.0.0.1:8766
+	uv run cleanup deteval ui
 
 ollama-serve: ## Start local Ollama server
 	ollama serve
