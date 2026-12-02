@@ -3,7 +3,8 @@
 init     validate prediction JSONs, fetch the image, group boxes into objects, cut crops
 review   VLM verdict per object (resumable; --rejudge, another --judge); --sweep adds a
          whole-image pass for logos no model boxed
-report   TP / FP / FN / TN per model at a threshold: metrics.json, report.md, PNGs;
+report   detection and identification TP / FP / FN / TN per model at a threshold:
+         metrics.json, report.md, PNGs;
          --fail-under-* gates for CI
 run      init (if needed) + review + report in one go, for CI
 ui       browser UI: image with boxes, threshold slider, charts, re-judge
@@ -66,12 +67,13 @@ KeepGeneric = Annotated[
         help="Keep boxes labelled 'logo' (unidentified); by default they are dropped",
     ),
 ]
-Strict = Annotated[
-    bool,
-    typer.Option(
-        "--strict",
-        help="A box naming a brand on a logo the judge found unrecognisable counts as FP",
-    ),
+MinIdPrecision = Annotated[
+    float | None,
+    typer.Option(help="Exit 1 when a gated model's identification precision is below this"),
+]
+MinIdRecall = Annotated[
+    float | None,
+    typer.Option(help="Exit 1 when a gated model's identification recall is below this"),
 ]
 GateModels = Annotated[str | None, typer.Option(help="Comma-separated models to gate [all]")]
 
@@ -200,14 +202,14 @@ def report(
     threshold: Threshold = None,
     fail_under_precision: MinPrecision = None,
     fail_under_recall: MinRecall = None,
+    fail_under_id_precision: MinIdPrecision = None,
+    fail_under_id_recall: MinIdRecall = None,
     gate_models: GateModels = None,
-    strict: Strict = False,
     runs_dir: RunsDir = None,
 ) -> None:
-    """TP / FP / FN / TN per model: metrics.json, report.md and PNGs in <run>/report/."""
-    settings: DetEvalSettings = settings_from(
-        runs_dir=runs_dir, threshold=threshold, strict_unrecognisable=strict or None
-    )
+    """Detection and identification TP / FP / FN / TN per model: metrics.json, report.md and
+    PNGs in <run>/report/."""
+    settings: DetEvalSettings = settings_from(runs_dir=runs_dir, threshold=threshold)
     configure_logging()
     finish_report(
         settings,
@@ -216,6 +218,8 @@ def report(
         Gates(
             min_precision=fail_under_precision,
             min_recall=fail_under_recall,
+            min_id_precision=fail_under_id_precision,
+            min_id_recall=fail_under_id_recall,
             models=split(gate_models),
         ),
     )
@@ -232,17 +236,17 @@ def run_all(
     threshold: Threshold = None,
     fail_under_precision: MinPrecision = None,
     fail_under_recall: MinRecall = None,
+    fail_under_id_precision: MinIdPrecision = None,
+    fail_under_id_recall: MinIdRecall = None,
     gate_models: GateModels = None,
     workers: Workers = None,
     keep_generic: KeepGeneric = False,
-    strict: Strict = False,
     runs_dir: RunsDir = None,
     target_list: TargetList = None,
 ) -> None:
     """init (unless the run exists) + review + report, for CI."""
     settings: DetEvalSettings = settings_from(
         drop_generic=False if keep_generic else None,
-        strict_unrecognisable=strict or None,
         runs_dir=runs_dir,
         target_list=target_list,
         judge=judge,
@@ -264,6 +268,8 @@ def run_all(
         Gates(
             min_precision=fail_under_precision,
             min_recall=fail_under_recall,
+            min_id_precision=fail_under_id_precision,
+            min_id_recall=fail_under_id_recall,
             models=split(gate_models),
         ),
     )

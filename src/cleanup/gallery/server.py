@@ -463,7 +463,6 @@ def det_get(det: DetRegistry, path: str, query: dict[str, str]) -> Any:
             judge=query.get("judge") or None,
             threshold=min(1.0, max(0.0, threshold)),
             with_curve=query.get("curve", "1") != "0",
-            strict=query.get("strict") == "1",
         )
     if path == "/api/det/progress":
         return det_progress(det.settings, run)

@@ -49,8 +49,6 @@ class DetEvalSettings(BaseSettings):
 
     # Report.
     threshold: float = Field(default=0.25, ge=0.0, le=1.0)
-    # A box naming a brand on a logo the judge found unrecognisable: FP instead of TP.
-    strict_unrecognisable: bool = False
     ui_refresh_seconds: int = Field(default=5, ge=1)
     ui_judges: list[str] = Field(
         default_factory=lambda: [

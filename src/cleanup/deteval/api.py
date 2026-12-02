@@ -42,7 +42,6 @@ def det_config(settings: DetEvalSettings) -> dict[str, Any]:
         "judges": list(dict.fromkeys([settings.judge, *settings.ui_judges])),
         "default_judge": settings.judge,
         "default_threshold": settings.threshold,
-        "default_strict": settings.strict_unrecognisable,
     }
 
 
@@ -77,7 +76,6 @@ def det_view(
     judge: str | None,
     threshold: float,
     with_curve: bool,
-    strict: bool = False,
 ) -> dict[str, Any]:
     """Report plus every object and box with its status at `threshold`, for drawing."""
     loaded: LoadedRun = load_run(settings, run)
@@ -87,7 +85,6 @@ def det_view(
         threshold,
         settings.generic_labels,
         with_curve=with_curve,
-        strict=strict,
     )
     rows: list[dict[str, Any]] = jsonl.read(loaded.paths.judgements)
     per_judge: dict[str, dict[str, Any]] = {}
@@ -121,7 +118,7 @@ def det_view(
             "object_id",
             "duplicate",
             "status",
-            "brand_status",
+            "id_status",
         ).to_dicts(),
         "sweep": misses,
         "image": f"/det/{run}/{loaded.meta['image_file']}",

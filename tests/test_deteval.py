@@ -382,34 +382,58 @@ def test_metrics_at_threshold(settings: DetEvalSettings, inputs: dict[str, Path]
     assert (b.tp, b.fp, b.fn, b.tn) == (2, 0, 1, 1)
     assert a.precision == pytest.approx(2 / 3)
     assert b.precision == 1.0
-    assert (a.brand_correct, a.brand_wrong, a.brand_unknown, a.brand_generic) == (1, 0, 0, 1)
-    assert (b.brand_correct, b.brand_generic) == (1, 1)
+    # Identification of the detected logos: a names ampm right and says only 'logo' on the
+    # unrecognisable one (TN); b says only 'logo' on the identified ampm (FN), names nascar.
+    assert (a.id_tp, a.id_fp, a.id_fn, a.id_tn) == (1, 0, 0, 1)
+    assert (b.id_tp, b.id_fp, b.id_fn, b.id_tn) == (1, 0, 1, 0)
+    assert (a.id_precision, a.id_recall) == (1.0, 1.0)
+    assert (b.id_precision, b.id_recall) == (1.0, 0.5)
+    # Two logos identified in the pool (ampm, nascar); each model names one of them right.
+    assert a.e2e_recall == b.e2e_recall == 0.5
 
 
 @pytest.mark.usefixtures("fake_judge")
-def test_strict_counts_named_box_on_unrecognisable_logo_as_fp(
-    settings: DetEvalSettings, inputs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("nascar_verdict", "kind"),
+    [
+        (("identified", "Shell"), "fp_wrong_brand"),
+        (("unrecognisable", ""), "fp_unrecognisable"),
+    ],
+)
+def test_named_box_on_other_or_unrecognisable_brand_is_identification_fp(
+    settings: DetEvalSettings,
+    inputs: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    nascar_verdict: tuple[str, str],
+    kind: str,
 ) -> None:
-    monkeypatch.setitem(VERDICTS, "nascar", ("unrecognisable", ""))
+    monkeypatch.setitem(VERDICTS, "nascar", nascar_verdict)
     init(settings, inputs)
     review_run(settings, "r1", DetReviewScope())
-    loaded = load_run(settings, "r1")
 
-    lenient, _, _ = evaluate(loaded, None, 0.25, ("logo",), with_curve=False)
-    strict, dets, _ = evaluate(loaded, None, 0.25, ("logo",), with_curve=False, strict=True)
+    report, dets, _ = evaluate(load_run(settings, "r1"), None, 0.25, ("logo",), with_curve=False)
+    b: ModelMetrics = by_model(report.models)["b"]
 
-    b, strict_b = by_model(lenient.models)["b"], by_model(strict.models)["b"]
-    assert (b.tp, b.fp, b.brand_unknown) == (2, 0, 1)
-    assert (strict_b.tp, strict_b.fp, strict_b.fn, strict_b.brand_unknown) == (1, 1, 1, 0)
-    assert dets.filter(pl.col("label") == "nascar")["status"].to_list() == ["fp"]
-    # A's only box there is generic ('logo'): no brand claim, still TP.
-    assert by_model(strict.models)["a"].tp == by_model(lenient.models)["a"].tp
-    assert strict.strict and not lenient.strict
+    # Still a logo found: detection is unchanged, only identification fails.
+    assert (b.tp, b.fp) == (2, 0)
+    assert dets.filter(pl.col("label") == "nascar")["id_status"].to_list() == [kind]
+    assert (b.id_tp, b.id_fp, b.id_fp_wrong_brand + b.id_fp_unrecognisable) == (0, 1, 1)
+    assert b.id_precision == 0.0
 
-    _, out = write_report(
-        settings.model_copy(update={"strict_unrecognisable": True}), "r1", None, 0.25
-    )
-    assert "**strict**" in (out / "report.md").read_text()
+
+@pytest.mark.usefixtures("fake_judge")
+def test_named_box_on_non_logo_is_detection_fp_only(
+    settings: DetEvalSettings, inputs: dict[str, Path]
+) -> None:
+    init(settings, inputs)
+    review_run(settings, "r1", DetReviewScope())
+
+    report, dets, _ = evaluate(load_run(settings, "r1"), None, 0.1, ("logo",), with_curve=False)
+    sunoco: pl.DataFrame = dets.filter(pl.col("label") == "sunoco")
+
+    assert sunoco["status"].to_list() == ["fp"]
+    assert sunoco["id_status"].to_list() == [None]
+    assert by_model(report.models)["a"].id_fp == 0
 
 
 @pytest.mark.usefixtures("fake_judge")
@@ -490,18 +514,21 @@ def test_report_writes_files_and_ci_summary(
         "overlay_a.jpg", "overlay_b.jpg",
     }  # fmt: skip
     assert len(report.curve) == 2 * 101
-    assert "| a |" in summary.read_text()
+    markdown: str = summary.read_text()
+    assert "| a |" in markdown
+    assert "### Detection" in markdown and "### Identification" in markdown
 
 
 def test_gates() -> None:
     def metrics(model: str, precision: float | None, recall: float | None) -> ModelMetrics:
         zero: dict[str, int] = dict.fromkeys(
             ["emitted", "tp", "fp", "fp_duplicate", "fn", "fn_sweep", "tn", "unjudged",
-             "brand_correct", "brand_wrong", "brand_unknown", "brand_generic"], 0
+             "id_tp", "id_fp", "id_fp_wrong_brand", "id_fp_unrecognisable", "id_fn", "id_tn"], 0
         )  # fmt: skip
         return ModelMetrics(
             model=model, threshold=0.25, precision=precision, recall=recall, f1=None,
-            fp_share=None, fpr=None, brand_precision=None, **zero,
+            fp_share=None, fpr=None, id_precision=precision, id_recall=None, e2e_recall=None,
+            **zero,
         )  # fmt: skip
 
     report: Any = type("R", (), {"models": [metrics("a", 0.6, 0.9), metrics("b", None, 0.2)]})
@@ -509,6 +536,9 @@ def test_gates() -> None:
     assert gate_failures(report, Gates(min_precision=0.5)) == ["b: precision n/a < 0.500"]
     assert gate_failures(report, Gates(min_recall=0.5, models=("a",))) == []
     assert len(gate_failures(report, Gates(min_precision=0.7, min_recall=0.5))) == 3
+    assert gate_failures(report, Gates(min_id_precision=0.7, models=("a",))) == [
+        "a: id precision 0.600 < 0.700"
+    ]
 
 
 @pytest.mark.usefixtures("fake_judge")

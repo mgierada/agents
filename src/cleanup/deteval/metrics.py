@@ -1,20 +1,28 @@
-"""TP / FP / FN / TN of each model at a score threshold, against one judge's verdicts.
+"""Two questions per model at a score threshold, against one judge's verdicts.
 
 Ground truth is the judged candidate pool: every object (boxes of all models at any score,
-grouped) the judge saw, plus logos the whole-image sweep found outside every box. At
-threshold t, for model M:
+grouped) the judge saw, plus logos the whole-image sweep found outside every box.
+
+Detection - did model M find a logo? (label ignored) At threshold t:
 
     TP  M has a box >= t on an object judged a logo (identified or unrecognisable)
     FP  M has a box >= t on an object judged not_a_logo, or a second box on one object
     FN  an object judged a logo where M has no box >= t, or a sweep miss
     TN  an object judged not_a_logo where M has no box >= t
 
-Strict mode (pessimistic bound): a box named with a brand on an object the judge called
-unrecognisable is FP, not TP - the brand claim is unverified. Generic labels stay TP.
+Identification - given a detected logo (detection TP), is M's label the right brand? Uses
+the label of M's highest-scoring box on the object; case and punctuation ignored.
+
+    TP  label names the brand the judge identified
+    FP  label names another brand (wrong brand), or any brand on a logo the judge found
+        unrecognisable (unverified claim)
+    FN  generic label ("logo") on a logo the judge identified
+    TN  generic label on an unrecognisable logo (nothing to name, no claim made)
+
+Detection misses are not identification FNs (no double counting). End-to-end recall = ID TP
+/ every logo the judge identified (pool + branded sweep misses): found and named right.
 
 Recall is relative: logos neither model boxed (and the sweep did not see) are not counted.
-Brand level (TP boxes only): a label is correct when it matches the judged brand (case and
-punctuation ignored); generic labels ("logo") and unrecognisable objects make no brand claim.
 """
 
 from typing import Any
@@ -49,11 +57,15 @@ class ModelMetrics(BaseModel):
     f1: float | None
     fp_share: float | None
     fpr: float | None
-    brand_correct: int
-    brand_wrong: int
-    brand_unknown: int
-    brand_generic: int
-    brand_precision: float | None
+    id_tp: int
+    id_fp: int
+    id_fp_wrong_brand: int
+    id_fp_unrecognisable: int
+    id_fn: int
+    id_tn: int
+    id_precision: float | None
+    id_recall: float | None
+    e2e_recall: float | None
 
 
 class CurvePoint(BaseModel):
@@ -63,6 +75,7 @@ class CurvePoint(BaseModel):
     threshold: float
     precision: float | None
     recall: float | None
+    id_precision: float | None
     fp: int
     tp: int
 
@@ -75,8 +88,8 @@ class LabelRow(BaseModel):
     emitted: int
     tp: int
     fp: int
-    brand_correct: int
-    brand_wrong: int
+    id_tp: int
+    id_fp: int
     fp_share: float | None
 
 
@@ -106,7 +119,6 @@ class EvalReport(BaseModel):
     judge: str | None
     judges: list[str]
     threshold: float
-    strict: bool = False
     n_objects: int
     n_judged: int
     n_sweep_missed: int
@@ -188,26 +200,16 @@ def sweep_misses(
     return True, [m for m in done[-1]["missed"] if m.get("covered_by") is None]
 
 
-def unverified_claim(generic: tuple[str, ...], strict: bool) -> pl.Expr:
-    """Strict mode: the box names a brand but the judge found the logo unrecognisable."""
-    generic_norm: list[str] = [norm(g) for g in generic]
-    return (
-        pl.lit(strict)
-        & (pl.col("verdict") == "unrecognisable")
-        & ~normalised("label").is_in(generic_norm)
-    )
+# Identification outcome of a detection-TP box; values double as UI / chart keys.
+ID_STATUSES: tuple[str, ...] = ("tp", "fp_wrong_brand", "fp_unrecognisable", "fn", "tn")
 
 
 def detection_status(
-    detections: pl.DataFrame,
-    truth: pl.DataFrame,
-    threshold: float,
-    generic: tuple[str, ...],
-    *,
-    strict: bool = False,
+    detections: pl.DataFrame, truth: pl.DataFrame, threshold: float, generic: tuple[str, ...]
 ) -> pl.DataFrame:
-    """Detections with `status` (below | duplicate | unjudged | tp | fp) and, for TP boxes,
-    `brand_status` (correct | wrong | unknown | generic)."""
+    """Detections with `status` (below | duplicate | unjudged | tp | fp) and, for detection-TP
+    boxes, `id_status` (one of ID_STATUSES). Rows are score-sorted per object and model, so
+    the TP box is the highest-scoring one: duplicates never get an id_status."""
     generic_norm: list[str] = [norm(g) for g in generic]
     status: pl.Expr = (
         pl.when(pl.col("score") < threshold)
@@ -216,49 +218,43 @@ def detection_status(
         .then(pl.lit("duplicate"))
         .when(pl.col("is_logo").is_null())
         .then(pl.lit("unjudged"))
-        .when(pl.col("is_logo") & ~unverified_claim(generic, strict))
+        .when(pl.col("is_logo"))
         .then(pl.lit("tp"))
         .otherwise(pl.lit("fp"))
     )
-    brand: pl.Expr = (
+    unrecognisable: pl.Expr = pl.col("verdict") == "unrecognisable"
+    identification: pl.Expr = (
         pl.when(pl.col("status") != "tp")
         .then(None)
         .when(normalised("label").is_in(generic_norm))
-        .then(pl.lit("generic"))
-        .when(pl.col("verdict") == "unrecognisable")
-        .then(pl.lit("unknown"))
+        .then(pl.when(unrecognisable).then(pl.lit("tn")).otherwise(pl.lit("fn")))
+        .when(unrecognisable)
+        .then(pl.lit("fp_unrecognisable"))
         .when(normalised("label") == normalised("brand"))
-        .then(pl.lit("correct"))
-        .otherwise(pl.lit("wrong"))
+        .then(pl.lit("tp"))
+        .otherwise(pl.lit("fp_wrong_brand"))
     )
     return (
         detections.join(truth, on="object_id", how="left")
         .with_columns(status=status)
-        .with_columns(brand_status=brand)
+        .with_columns(id_status=identification)
     )
 
 
 def object_status(
-    detections: pl.DataFrame,
-    truth: pl.DataFrame,
-    models: list[str],
-    threshold: float,
-    generic: tuple[str, ...],
-    *,
-    strict: bool = False,
+    detections: pl.DataFrame, truth: pl.DataFrame, models: list[str], threshold: float
 ) -> pl.DataFrame:
     """object_id, model, status (tp | fp | fn | tn | unjudged) for every object and model."""
     hits: pl.DataFrame = (
         detections.filter(pl.col("score") >= threshold)
-        .join(truth.select("object_id", "verdict"), on="object_id", how="left")
-        .group_by("object_id", "model")
-        .agg(unverified=unverified_claim(generic, strict).fill_null(False).any())
+        .select("object_id", "model")
+        .unique()
         .with_columns(hit=pl.lit(True))
     )
     status: pl.Expr = (
         pl.when(pl.col("is_logo").is_null())
         .then(pl.lit("unjudged"))
-        .when(pl.col("hit") & pl.col("is_logo") & ~pl.col("unverified"))
+        .when(pl.col("hit") & pl.col("is_logo"))
         .then(pl.lit("tp"))
         .when(pl.col("hit"))
         .then(pl.lit("fp"))
@@ -269,7 +265,7 @@ def object_status(
     return (
         truth.join(pl.DataFrame({"model": models}, schema={"model": pl.String}), how="cross")
         .join(hits, on=["object_id", "model"], how="left")
-        .with_columns(pl.col("hit", "unverified").fill_null(False))
+        .with_columns(pl.col("hit").fill_null(False))
         .with_columns(status=status)
         .select("object_id", "model", "status")
     )
@@ -286,8 +282,10 @@ def model_metrics(
     objs: pl.DataFrame,
     threshold: float,
     n_sweep: int,
+    n_identified: int,
 ) -> ModelMetrics:
-    """Counts and rates of one model from its detection and object statuses."""
+    """Counts and rates of one model from its detection and object statuses; `n_identified`
+    is every logo the judge identified (end-to-end recall's denominator)."""
     duplicates: int = count(dets, "status", "duplicate")
     tp: int = count(objs, "status", "tp")
     fp: int = count(objs, "status", "fp") + duplicates
@@ -300,8 +298,10 @@ def model_metrics(
         if precision is not None and recall is not None and precision + recall
         else None
     )
-    correct: int = count(dets, "brand_status", "correct")
-    wrong: int = count(dets, "brand_status", "wrong")
+    id_tp: int = count(dets, "id_status", "tp")
+    wrong_brand: int = count(dets, "id_status", "fp_wrong_brand")
+    unverified: int = count(dets, "id_status", "fp_unrecognisable")
+    id_fn: int = count(dets, "id_status", "fn")
     return ModelMetrics(
         model=model,
         threshold=threshold,
@@ -318,11 +318,15 @@ def model_metrics(
         f1=f1,
         fp_share=ratio(fp, tp + fp),
         fpr=ratio(fp, fp + tn),
-        brand_correct=correct,
-        brand_wrong=wrong,
-        brand_unknown=count(dets, "brand_status", "unknown"),
-        brand_generic=count(dets, "brand_status", "generic"),
-        brand_precision=ratio(correct, correct + wrong),
+        id_tp=id_tp,
+        id_fp=wrong_brand + unverified,
+        id_fp_wrong_brand=wrong_brand,
+        id_fp_unrecognisable=unverified,
+        id_fn=id_fn,
+        id_tn=count(dets, "id_status", "tn"),
+        id_precision=ratio(id_tp, id_tp + wrong_brand + unverified),
+        id_recall=ratio(id_tp, id_tp + wrong_brand + id_fn),
+        e2e_recall=ratio(id_tp, n_identified),
     )
 
 
@@ -331,16 +335,14 @@ def score_models(
     truth: pl.DataFrame,
     threshold: float,
     generic: tuple[str, ...],
-    n_sweep: int,
-    *,
-    strict: bool = False,
+    misses: list[dict[str, Any]],
 ) -> tuple[list[ModelMetrics], pl.DataFrame, pl.DataFrame]:
-    """(metrics per model, detection statuses, object statuses) at `threshold`."""
-    dets: pl.DataFrame = detection_status(
-        loaded.detections, truth, threshold, generic, strict=strict
-    )
-    objs: pl.DataFrame = object_status(
-        loaded.detections, truth, loaded.models, threshold, generic, strict=strict
+    """(metrics per model, detection statuses, object statuses) at `threshold`; `misses` are
+    the sweep's logos outside every box."""
+    dets: pl.DataFrame = detection_status(loaded.detections, truth, threshold, generic)
+    objs: pl.DataFrame = object_status(loaded.detections, truth, loaded.models, threshold)
+    n_identified: int = count(truth, "verdict", "identified") + sum(
+        bool(m.get("brand")) for m in misses
     )
     metrics: list[ModelMetrics] = [
         model_metrics(
@@ -348,7 +350,8 @@ def score_models(
             dets=dets.filter(pl.col("model") == m),
             objs=objs.filter(pl.col("model") == m),
             threshold=threshold,
-            n_sweep=n_sweep,
+            n_sweep=len(misses),
+            n_identified=n_identified,
         )
         for m in loaded.models
     ]
@@ -356,24 +359,21 @@ def score_models(
 
 
 def curve(
-    loaded: LoadedRun,
-    truth: pl.DataFrame,
-    generic: tuple[str, ...],
-    n_sweep: int,
-    *,
-    strict: bool = False,
+    loaded: LoadedRun, truth: pl.DataFrame, generic: tuple[str, ...], misses: list[dict[str, Any]]
 ) -> list[CurvePoint]:
-    """Precision and relative recall of every model at thresholds 0, 0.01, ..., 1."""
+    """Detection precision / relative recall and identification precision of every model at
+    thresholds 0, 0.01, ..., 1."""
     points: list[CurvePoint] = []
     for step in range(CURVE_STEPS + 1):
         threshold: float = step / CURVE_STEPS
-        metrics, _, _ = score_models(loaded, truth, threshold, generic, n_sweep, strict=strict)
+        metrics, _, _ = score_models(loaded, truth, threshold, generic, misses)
         points += [
             CurvePoint(
                 model=m.model,
                 threshold=threshold,
                 precision=m.precision,
                 recall=m.recall,
+                id_precision=m.id_precision,
                 fp=m.fp,
                 tp=m.tp,
             )
@@ -393,8 +393,8 @@ def label_rows(dets: pl.DataFrame) -> list[LabelRow]:
             emitted=pl.len(),
             tp=(pl.col("status") == "tp").sum(),
             fp=pl.col("status").is_in(["fp", "duplicate"]).sum(),
-            brand_correct=(pl.col("brand_status") == "correct").sum(),
-            brand_wrong=(pl.col("brand_status") == "wrong").sum(),
+            id_tp=(pl.col("id_status") == "tp").sum(),
+            id_fp=pl.col("id_status").str.starts_with("fp").sum(),
         )
         .sort(["model", "emitted", "label"], descending=[False, True, False])
     )
@@ -462,31 +462,27 @@ def evaluate(
     threshold: float,
     generic: tuple[str, ...],
     with_curve: bool = True,
-    strict: bool = False,
 ) -> tuple[EvalReport, pl.DataFrame, pl.DataFrame]:
     """Report for `judge` (None: the judge with most verdicts) at `threshold`, plus the
-    detection and object statuses behind it (for the UI). `strict`: see the module doc."""
+    detection and object statuses behind it (for the UI)."""
     rows: list[dict[str, Any]] = jsonl.read(loaded.paths.judgements)
     sweeps: list[dict[str, Any]] = jsonl.read(loaded.paths.sweep)
     judges: list[str] = judges_used(rows + sweeps)
     chosen: str | None = judge or default_judge(rows, judges)
     truth: pl.DataFrame = truth_frame(loaded.objects, rows, chosen)
     sweep_done, misses = sweep_misses(sweeps, chosen)
-    metrics, dets, objs = score_models(
-        loaded, truth, threshold, generic, len(misses), strict=strict
-    )
+    metrics, dets, objs = score_models(loaded, truth, threshold, generic, misses)
     report = EvalReport(
         run=loaded.paths.root.name,
         judge=chosen,
         judges=judges,
         threshold=threshold,
-        strict=strict,
         n_objects=loaded.objects.height,
         n_judged=int(truth["verdict"].is_not_null().sum()),
         n_sweep_missed=len(misses),
         sweep_done=sweep_done,
         models=metrics,
-        curve=curve(loaded, truth, generic, len(misses), strict=strict) if with_curve else [],
+        curve=curve(loaded, truth, generic, misses) if with_curve else [],
         labels=label_rows(dets),
         confusion=confusion_rows(dets),
         agreement=agreement(rows, [j for j in judges if any(r["judge"] == j for r in rows)]),

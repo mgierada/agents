@@ -334,7 +334,7 @@ detections: [{model_id, bbox: {coords: [x1, y1, x2, y2]}, score, label, is_logo}
 validated by pydantic (`deteval/schema.py`, unknown fields rejected). One frame per file; its
 size must match the image. `is_logo: false` boxes are skipped, and so are boxes labelled
 `logo` (the detector could not identify the object, so it is not a detection; a model whose
-only box on a logo says `logo` gets a FN there). `--keep-generic` keeps them. A model that found nothing may
+only box on a logo says `logo` gets a detection FN there). `--keep-generic` keeps them. A model that found nothing may
 omit `detections` and `model_id` (the exporter does); the model id then comes from the file
 name `<run>_<model_id>.json`, which also gives the default run name and alias.
 
@@ -344,17 +344,22 @@ name `<run>_<model_id>.json`, which also gives the default run name and alias.
   0.5). Each object is judged **once**, open-ended (identified + brand / unrecognisable /
   not_a_logo), with the models' labels shown only as candidates. Comparing a model's label to
   the verdict happens in code, so one verdict serves every model (and any model added later).
-- At threshold t, per model: **TP** a box >= t on a logo; **FP** a box >= t on a non-logo, or
-  a second box on one object (`duplicate`); **FN** a logo without a box >= t; **TN** a
-  non-logo candidate the model keeps below t.
+- Two questions per model at threshold t, scored separately:
+  - **Detection** (did it find a logo? label ignored): **TP** a box >= t on a logo
+    (identified or unrecognisable); **FP** a box >= t on a non-logo, named or not, or a second
+    box on one object (`duplicate`); **FN** a logo without a box >= t; **TN** a non-logo
+    candidate the model has no box >= t on (its own low-score box, or another model's box).
+  - **Identification** (is the detected logo's brand right? detection TPs only, label of the
+    model's top box, case/punctuation ignored): **TP** right brand; **FP** another brand
+    (*wrong brand*) or a brand named on a logo the judge found unrecognisable (*unverified*);
+    **FN** generic `logo` label on an identified logo; **TN** generic label on an
+    unrecognisable logo. Detection misses are not counted again here. Precision = TP / (TP +
+    FP), recall = TP / identified logos the model detected, **end-to-end recall** = TP / every
+    logo the judge identified (found and named right). With generic labels dropped (default)
+    identification is TP / FP only.
 - Recall is **relative** to that candidate pool: logos no model boxed are invisible. `--sweep`
   adds a whole-image pass ("any logo outside these numbered boxes?"); its finds count as FN
   for every model (approximate location).
-- Brand level, on TP boxes: label matches the judged brand (case/punctuation ignored).
-  Generic labels (`logo`) and unrecognisable objects make no brand claim.
-- `--strict` (`report`, `run`; UI: *strict* checkbox; env `CLEANUP_DETEVAL_STRICT_UNRECOGNISABLE`):
-  a box naming a brand on an object the judge found unrecognisable counts as FP, not TP.
-  Pessimistic bound; the default is the optimistic one, the truth lies between.
 - `review` is resumable and skips objects the judge already judged; `--rejudge` repeats them.
   Each judge's verdicts are kept; `report --judge` picks one, and judges are compared
   (agreement table).
@@ -374,7 +379,8 @@ name `<run>_<model_id>.json`, which also gives the default run name and alias.
 | `report/` | `metrics.json`, `report.md`, `counts.png`, `precision_recall.png`, `overlay_<model>.jpg` |
 
 **CI**: `cleanup deteval run` = init (if missing) + review + report.
-`--fail-under-precision` / `--fail-under-recall` (with `--gate-models a,b`) exit 1 when a model
+`--fail-under-precision` / `--fail-under-recall` (detection) and `--fail-under-id-precision` /
+`--fail-under-id-recall` (identification), with `--gate-models a,b`, exit 1 when a model
 is below; `report.md` is appended to `$GITHUB_STEP_SUMMARY` when set. Needs judge credentials
 (e.g. `ANTHROPIC_API_KEY`) in the CI environment.
 
