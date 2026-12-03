@@ -7,7 +7,9 @@ from pathlib import Path
 from typing import Any
 
 from cleanup.deteval.build import (
+    Box,
     LoadedRun,
+    ensure_box_crop,
     ensure_thumb,
     guess_image,
     init_run,
@@ -15,7 +17,7 @@ from cleanup.deteval.build import (
     name_parts,
 )
 from cleanup.deteval.config import DetEvalSettings
-from cleanup.deteval.metrics import evaluate, sweep_misses
+from cleanup.deteval.metrics import evaluate, miss_id, sweep_finds, sweep_misses
 from cleanup.deteval.review import DetReviewScope, judge_object, review_run
 from cleanup.gallery import jsonl
 from cleanup.gallery.pricing import spend_report
@@ -23,6 +25,8 @@ from cleanup.gallery.pricing import spend_report
 UPLOADS_DIR = "_uploads"
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+SWEEP_DECISIONS: tuple[str, ...] = ("accept", "reject", "clear")
+SWEEP_CROP_PREFIX = "sweep_"
 # Every count (the runs grid pools them per model) and the per-run rates.
 CARD_FIELDS: tuple[str, ...] = (
     "model",
@@ -83,11 +87,11 @@ def det_cards(settings: DetEvalSettings, threshold: float) -> list[dict[str, Any
 
 
 def run_card(settings: DetEvalSettings, run: str, threshold: float) -> dict[str, Any]:
-    """One run's card, cached until run.json, judgements or sweep change."""
+    """One run's card, cached until run.json, judgements, sweep or sweep reviews change."""
     paths = settings.run_paths(run)
     stamp: tuple[float, ...] = tuple(
         p.stat().st_mtime if p.exists() else 0.0
-        for p in (paths.run_json, paths.judgements, paths.sweep)
+        for p in (paths.run_json, paths.judgements, paths.sweep, paths.sweep_reviews)
     )
     key: tuple[str, float, tuple[float, ...]] = (run, threshold, stamp)
     if key not in _CARD_CACHE:
@@ -102,6 +106,7 @@ def run_card(settings: DetEvalSettings, run: str, threshold: float) -> dict[str,
             "n_objects": report.n_objects,
             "n_judged": report.n_judged,
             "n_identified": report.n_identified,
+            "n_sweep_pending": report.n_sweep_pending,
             "judge": report.judge,
             "threshold": threshold,
             "models": [m.model_dump(include=set(CARD_FIELDS)) for m in report.models],
@@ -181,7 +186,7 @@ def det_view(
         }
         for row in loaded.objects.to_dicts()
     ]
-    _, misses = sweep_misses(jsonl.read(loaded.paths.sweep), report.judge)
+    _, finds = run_sweep_finds(loaded, report.judge)
     return {
         "report": report.model_dump(mode="json"),
         "objects": objects,
@@ -200,9 +205,72 @@ def det_view(
             "id_status",
             "brand",
         ).to_dicts(),
-        "sweep": misses,
+        "sweep": [f | {"crop": sweep_crop_url(run, f["miss_id"])} for f in finds],
         "image": f"/det/{run}/{loaded.meta['image_file']}",
     }
+
+
+def run_sweep_finds(loaded: LoadedRun, judge: str | None) -> tuple[bool, list[dict[str, Any]]]:
+    """Every find of the judge's newest sweep, with its human review decision."""
+    return sweep_finds(
+        jsonl.read(loaded.paths.sweep), judge, jsonl.read(loaded.paths.sweep_reviews)
+    )
+
+
+def sweep_crop_url(run: str, miss_id: str) -> str:
+    """Where the UI loads a find's crop (cut on first request)."""
+    return f"/det/{run}/crops/{SWEEP_CROP_PREFIX}{miss_id}.jpg"
+
+
+def det_sweep_crop(settings: DetEvalSettings, run: str, name: str) -> Path | None:
+    """`crops/sweep_<miss_id>.jpg` for any find of any judge's sweep; None if no such find."""
+    target: str = name.removeprefix(SWEEP_CROP_PREFIX).removesuffix(".jpg")
+    loaded: LoadedRun = load_run(settings, run)
+    for row_index, row in enumerate(jsonl.read(loaded.paths.sweep)):
+        for j, miss in enumerate(row.get("missed", [])):
+            if miss_id(row_index, miss, j) == target:
+                box = Box(miss["x1"], miss["y1"], miss["x2"], miss["y2"])
+                return ensure_box_crop(loaded, box, f"{SWEEP_CROP_PREFIX}{target}", settings)
+    return None
+
+
+def det_sweep_review(settings: DetEvalSettings, run: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Record a human decision on a sweep find: {miss_id, decision: accept | reject | clear}.
+
+    Append-only; the newest decision per find wins. Rejected finds stop counting as FN.
+    """
+    decision: str = str(body.get("decision") or "")
+    if decision not in SWEEP_DECISIONS:
+        raise ValueError(f"decision must be one of {', '.join(SWEEP_DECISIONS)}")
+    loaded: LoadedRun = load_run(settings, run)
+    wanted: str = str(body.get("miss_id") or "")
+    judge: str | None = body.get("judge") or None
+    rows: list[dict[str, Any]] = jsonl.read(loaded.paths.sweep)
+    find: dict[str, Any] | None = next(
+        (
+            m | {"judge": r["judge"]}
+            for i, r in enumerate(rows)
+            if "error" not in r and (judge is None or r["judge"] == judge)
+            for j, m in enumerate(r["missed"])
+            if miss_id(i, m, j) == wanted
+        ),
+        None,
+    )
+    if find is None:
+        raise ValueError(f"unknown sweep find {wanted!r}")
+    jsonl.append(
+        loaded.paths.sweep_reviews,
+        [
+            {
+                "ts": jsonl.now(),
+                "miss_id": wanted,
+                "decision": decision,
+                "judge": find["judge"],
+                "brand": find.get("brand"),
+            }
+        ],
+    )
+    return {"miss_id": wanted, "decision": decision}
 
 
 def verdict_fields(row: dict[str, Any]) -> dict[str, Any]:
@@ -302,13 +370,24 @@ def det_judge_object(settings: DetEvalSettings, run: str, body: dict[str, Any]) 
 
 
 def det_review(settings: DetEvalSettings, run: str, body: dict[str, Any]) -> dict[str, Any]:
-    """Review with the judge in `body` (blocking; the server runs it as a background job)."""
+    """Judge the run's crops with the judge in `body` (blocking; the server runs it as a
+    background job). The whole-image sweep is separate: `det_sweep`."""
     judge: str = str(body.get("judge") or settings.judge).strip()
     one: DetEvalSettings = settings.model_copy(update={"judge": judge})
-    usage: dict[str, int] = review_run(
-        one,
-        run,
-        DetReviewScope(rejudge=bool(body.get("rejudge")), sweep=bool(body.get("sweep"))),
-    )
+    usage: dict[str, int] = review_run(one, run, DetReviewScope(rejudge=bool(body.get("rejudge"))))
     judged: int = sum(r["judge"] == judge for r in jsonl.read(one.run_paths(run).judgements))
     return {"judge": judge, "usage": usage, "verdict_rows": judged}
+
+
+def det_sweep(settings: DetEvalSettings, run: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Ask the judge in `body` for logos outside every box (blocking; a background job).
+
+    Always a fresh pass; the newest successful sweep of a judge is the one scored.
+    """
+    judge: str = str(body.get("judge") or settings.judge).strip()
+    one: DetEvalSettings = settings.model_copy(update={"judge": judge})
+    usage: dict[str, int] = review_run(one, run, DetReviewScope(sweep=True, objects=False))
+    _, misses = sweep_misses(
+        jsonl.read(one.run_paths(run).sweep), judge, jsonl.read(one.run_paths(run).sweep_reviews)
+    )
+    return {"judge": judge, "usage": usage, "missed": len(misses)}

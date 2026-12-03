@@ -115,6 +115,11 @@ class DetRunPaths:
         return self.root / "sweep.jsonl"
 
     @property
+    def sweep_reviews(self) -> Path:
+        """Append-only human decisions on sweep finds (newest per find wins)."""
+        return self.root / "sweep_reviews.jsonl"
+
+    @property
     def units(self) -> Path:
         """Append-only per-call rows: tiles, errors."""
         return self.root / "units.jsonl"

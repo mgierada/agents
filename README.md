@@ -325,6 +325,7 @@ uv run cleanup deteval init --image test_dir/<run>_<model>.png \
     --pred test_dir/<run>_<model_a>.json --pred test_dir/<run>_<model_b>.json
 uv run cleanup deteval review --run scene1                       # Haiku by default
 uv run cleanup deteval review --run scene1 --judge claude:claude-opus-5-5 --sweep
+uv run cleanup deteval sweep --run scene1                        # only the whole-image pass
 uv run cleanup deteval report --run scene1 --threshold 0.25     # newest judge, or --judge
 uv run cleanup ui                                              # http://127.0.0.1:8765
 ```
@@ -359,7 +360,11 @@ name `<run>_<model_id>.json`, which also gives the default run name and alias.
     identification is TP / FP only.
 - Recall is **relative** to that candidate pool: logos no model boxed are invisible. `--sweep`
   adds a whole-image pass ("any logo outside these numbered boxes?"); its finds count as FN
-  for every model (approximate location).
+  for every model (approximate location). The VLM can be wrong, so finds are reviewed by a
+  human in the UI: click a dotted sweep box to see its crop, then **✓ real logo** or **✗ not a
+  logo**. Unreviewed finds still count; rejected ones drop out of every count (UI, report,
+  CI gates) and stay on the image faint grey (click to undo). Decisions go to
+  `sweep_reviews.jsonl` (newest wins); a new sweep's finds need a new review.
 - `review` is resumable and skips objects the judge already judged; `--rejudge` repeats them.
   Each judge's verdicts are kept; `report --judge` picks one, and judges are compared
   (agreement table).
@@ -375,7 +380,7 @@ name `<run>_<model_id>.json`, which also gives the default run name and alias.
 | `run.json`, `predictions/` | inputs, aliases, settings; validated copies of the JSONs |
 | `image.*`, `crops/`, `montages/` | the image; padded object crops; sheets the judge saw |
 | `objects.parquet`, `detections.parquet` | grouped objects; every box with object_id, duplicate |
-| `judgements.jsonl`, `sweep.jsonl`, `units.jsonl`, `review_log.jsonl` | append-only verdicts, calls, spend |
+| `judgements.jsonl`, `sweep.jsonl`, `sweep_reviews.jsonl`, `units.jsonl`, `review_log.jsonl` | append-only verdicts, human sweep decisions, calls, spend |
 | `report/` | `metrics.json`, `report.md`, `counts.png`, `precision_recall.png`, `overlay_<model>.jpg` |
 
 **CI**: `cleanup deteval run` = init (if missing) + review + report.

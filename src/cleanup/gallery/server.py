@@ -24,6 +24,9 @@ from cleanup.deteval.api import (
     det_review,
     det_runs,
     det_spend,
+    det_sweep,
+    det_sweep_crop,
+    det_sweep_review,
     det_thumb,
     det_upload,
     det_view,
@@ -485,6 +488,11 @@ def det_post(det: DetRegistry, path: str, query: dict[str, str], body: dict[str,
     if path == "/api/det/review":
         run: str = det.run(query.get("det_run"))
         return start_job_on(det.job(run), "review", lambda _p: det_review(det.settings, run, body))
+    if path == "/api/det/sweep_review":
+        return det_sweep_review(det.settings, det.run(query.get("det_run")), body)
+    if path == "/api/det/sweep":
+        run = det.run(query.get("det_run"))
+        return start_job_on(det.job(run), "sweep", lambda _p: det_sweep(det.settings, run, body))
     raise KeyError(path)
 
 
@@ -507,6 +515,8 @@ def det_file(det: DetRegistry, path: str) -> Path | None:
         root: Path = det.settings.run_paths(det.run(run)).root
         if not sub and name == "thumb.jpg":
             return det_thumb(det.settings, run)
+        if sub == ["crops"] and name.startswith("sweep_") and not (root / "crops" / name).exists():
+            return det_sweep_crop(det.settings, run, name)
     except ValueError:
         return None
     file: Path = root.joinpath(*sub, name)
@@ -639,7 +649,7 @@ def make_handler(
                 return self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
 
         def det_post(self, path: str, query: dict[str, str], body: dict[str, Any]) -> None:
-            """Detection-eval writes: create a run, start a review."""
+            """Detection-eval writes: create a run, start a review or a sweep."""
             if det is None:
                 return self.send_error(HTTPStatus.NOT_FOUND)
             return self.det_call(lambda: det_post(det, path, query, body))

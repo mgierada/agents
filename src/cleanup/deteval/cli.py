@@ -3,6 +3,7 @@
 init     validate prediction JSONs, fetch the image, group boxes into objects, cut crops
 review   VLM verdict per object (resumable; --rejudge, another --judge); --sweep adds a
          whole-image pass for logos no model boxed
+sweep    only the whole-image pass: logos outside every box (a fresh pass each time)
 report   detection and identification TP / FP / FN / TN per model at a threshold:
          metrics.json, report.md, PNGs;
          --fail-under-* gates for CI
@@ -15,6 +16,7 @@ from typing import Annotated, Any
 import typer
 
 from cleanup.console import configure_logging
+from cleanup.deteval.api import det_sweep
 from cleanup.deteval.build import init_run, name_parts
 from cleanup.deteval.config import DetEvalSettings
 from cleanup.deteval.metrics import EvalReport
@@ -157,6 +159,25 @@ def review(
     usage: dict[str, int] = review_run(settings, run, DetReviewScope(rejudge=rejudge, sweep=sweep))
     typer.echo(f"usage: {usage}")
     echo_spend(settings, run, settings.judge, usage)
+
+
+@app.command()
+def sweep(
+    run: Run,
+    judge: Judge = None,
+    effort: Effort = None,
+    runs_dir: RunsDir = None,
+    target_list: TargetList = None,
+) -> None:
+    """Ask the judge for logos outside every box; judges no crop. Runs a fresh pass even if
+    this judge already swept (the newest sweep is scored)."""
+    settings: DetEvalSettings = settings_from(
+        runs_dir=runs_dir, target_list=target_list, judge=judge, judge_effort=effort
+    )
+    configure_logging()
+    result: dict[str, Any] = det_sweep(settings, run, {"judge": settings.judge})
+    typer.echo(f"missed: {result['missed']} logo(s) outside every box")
+    echo_spend(settings, run, settings.judge, result["usage"])
 
 
 def echo_spend(settings: DetEvalSettings, run: str, judge: str, usage: dict[str, int]) -> None:

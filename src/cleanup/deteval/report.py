@@ -80,7 +80,9 @@ def write_report(
     out: Path = loaded.paths.report_dir
     out.mkdir(parents=True, exist_ok=True)
     (out / "metrics.json").write_text(report.model_dump_json(indent=2))
-    _, misses = sweep_misses(jsonl.read(loaded.paths.sweep), report.judge)
+    _, misses = sweep_misses(
+        jsonl.read(loaded.paths.sweep), report.judge, jsonl.read(loaded.paths.sweep_reviews)
+    )
     for model in loaded.models:
         overlay(loaded, dets, objs, model, misses).save(out / f"overlay_{model}.jpg", quality=90)
     apply_theme()
@@ -279,9 +281,24 @@ def identification_line(m: ModelMetrics) -> str:
     )
 
 
+def sweep_note(report: EvalReport) -> str:
+    """'3 missed logo(s) (1 unreviewed, 2 rejected by a human)', or 'not run'."""
+    if not report.sweep_done:
+        return "not run"
+    extra: list[str] = [
+        f"{count} {what}"
+        for count, what in (
+            (report.n_sweep_pending, "unreviewed"),
+            (report.n_sweep_rejected, "rejected by a human"),
+        )
+        if count
+    ]
+    return f"{report.n_sweep_missed} missed logo(s)" + (f" ({', '.join(extra)})" if extra else "")
+
+
 def render_markdown(report: EvalReport, loaded: LoadedRun, spend: dict[str, Any]) -> str:
     """report.md: headline table, per-label table, notes; `spend` from pricing.spend_report."""
-    sweep: str = f"{report.n_sweep_missed} missed logo(s)" if report.sweep_done else "not run"
+    sweep: str = sweep_note(report)
     unpriced: list[str] = spend["unpriced_judges"]
     cost: str = f"≈ ${spend['run_usd']:.4f}" + (
         f" (unpriced: {', '.join(unpriced)})" if unpriced else ""

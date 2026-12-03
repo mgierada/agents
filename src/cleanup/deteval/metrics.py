@@ -122,6 +122,8 @@ class EvalReport(BaseModel):
     n_objects: int
     n_judged: int
     n_sweep_missed: int
+    n_sweep_pending: int = 0
+    n_sweep_rejected: int = 0
     n_identified: int = 0
     sweep_done: bool
     models: list[ModelMetrics]
@@ -191,14 +193,49 @@ def truth_frame(
     )
 
 
-def sweep_misses(
-    rows: list[dict[str, Any]], judge: str | None
+def sweep_finds(
+    rows: list[dict[str, Any]], judge: str | None, reviews: list[dict[str, Any]]
 ) -> tuple[bool, list[dict[str, Any]]]:
-    """(judge made a sweep, its newest successful sweep's logos outside every box)."""
-    done: list[dict[str, Any]] = [r for r in rows if r["judge"] == judge and "error" not in r]
+    """(judge made a sweep, its newest successful sweep's logos outside every box).
+
+    Each find gets `miss_id` (stable: sweep.jsonl is append-only, so the row index never
+    changes) and `review`: the newest human decision (accept | reject) or None.
+    """
+    done: list[int] = [i for i, r in enumerate(rows) if r["judge"] == judge and "error" not in r]
     if not done:
         return False, []
-    return True, [m for m in done[-1]["missed"] if m.get("covered_by") is None]
+    decisions: dict[str, str] = review_decisions(reviews)
+    row: int = done[-1]
+    finds: list[dict[str, Any]] = [
+        m | {"miss_id": miss_id(row, m, j)}
+        for j, m in enumerate(rows[row]["missed"])
+        if m.get("covered_by") is None
+    ]
+    return True, [f | {"review": decisions.get(f["miss_id"])} for f in finds]
+
+
+def miss_id(row: int, miss: dict[str, Any], index: int) -> str:
+    """Id of one find: sweep.jsonl row and the find's id within that sweep."""
+    return f"sw{row}_{miss.get('sweep_id') or f's{index:03d}'}"
+
+
+def review_decisions(reviews: list[dict[str, Any]]) -> dict[str, str]:
+    """miss_id -> newest decision; 'clear' removes an earlier one."""
+    decisions: dict[str, str] = {}
+    for r in reviews:
+        if r["decision"] == "clear":
+            decisions.pop(r["miss_id"], None)
+        else:
+            decisions[r["miss_id"]] = r["decision"]
+    return decisions
+
+
+def sweep_misses(
+    rows: list[dict[str, Any]], judge: str | None, reviews: list[dict[str, Any]]
+) -> tuple[bool, list[dict[str, Any]]]:
+    """(judge made a sweep, the finds that count as FN: every find a human did not reject)."""
+    done, finds = sweep_finds(rows, judge, reviews)
+    return done, [f for f in finds if f["review"] != "reject"]
 
 
 # Identification outcome of a detection-TP box; values double as UI / chart keys.
@@ -474,7 +511,9 @@ def evaluate(
     judges: list[str] = judges_used(rows + sweeps)
     chosen: str | None = judge or default_judge(rows, judges)
     truth: pl.DataFrame = truth_frame(loaded.objects, rows, chosen)
-    sweep_done, misses = sweep_misses(sweeps, chosen)
+    reviews: list[dict[str, Any]] = jsonl.read(loaded.paths.sweep_reviews)
+    sweep_done, finds = sweep_finds(sweeps, chosen, reviews)
+    misses: list[dict[str, Any]] = [f for f in finds if f["review"] != "reject"]
     metrics, dets, objs = score_models(loaded, truth, threshold, generic, misses)
     report = EvalReport(
         run=loaded.paths.root.name,
@@ -484,6 +523,8 @@ def evaluate(
         n_objects=loaded.objects.height,
         n_judged=int(truth["verdict"].is_not_null().sum()),
         n_sweep_missed=len(misses),
+        n_sweep_pending=sum(f["review"] is None for f in finds),
+        n_sweep_rejected=len(finds) - len(misses),
         n_identified=identified_logos(truth, misses),
         sweep_done=sweep_done,
         models=metrics,

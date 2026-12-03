@@ -133,6 +133,11 @@
       cursor: pointer;
     }
 
+    button.act:disabled {
+      opacity: .45;
+      cursor: default;
+    }
+
     button.plain {
       background: var(--panel);
       color: var(--text);
@@ -717,9 +722,9 @@
         <label title="VLM used by Run judge: configured judges, then judges already used in this run">VLM
           <select id="d-vlm"></select>
           <input id="d-vlm-other" class="hidden" placeholder="provider:model"></label>
-        <label title="Also ask the judge for logos outside every box (counted as FN for every model)"><input type="checkbox" id="d-sweep"> sweep</label>
         <label title="Judge again objects this judge already judged (newest verdict wins)"><input type="checkbox" id="d-rejudge"> re-judge</label>
-        <button class="act" id="d-review">Run judge</button>
+        <button class="act" id="d-review" title="Judge every crop (object) this VLM has not judged yet; with re-judge, all of them again">Run judge</button>
+        <button class="act" id="d-sweep" title="Send the whole image to this VLM and ask for logos outside every box. Each find is an FN for every model until you reject it (click the dotted box). Runs a fresh pass every time; the newest sweep of a judge counts">Sweep for missed logos</button>
         </div>
       </div>
     </div>
@@ -964,7 +969,8 @@
       for (const id of ["d-tags", "d-tn"]) D$(id).onchange = renderStage;
       document.querySelectorAll('input[name="d-mode"]').forEach((r) => r.onchange = () => setBoxMode(r.value));
       D$("d-show").onchange = () => {DET.filter = null; renderStage(); renderReport();};
-      D$("d-review").onclick = startDetReview;
+      D$("d-review").onclick = () => startDetJob("review", {rejudge: D$("d-rejudge").checked});
+      D$("d-sweep").onclick = () => startDetJob("sweep", {});
       D$("d-new").onclick = openNewRun;
       D$("d-f-add").onclick = () => addPredRow();
       D$("d-f-image-pick").onclick = () => pickFile("image/*", D$("d-f-image"));
@@ -1032,7 +1038,9 @@
         return `<a class="det-run" href="#/det/run/${encodeURIComponent(c.run)}" title="Open ${dEsc(c.run)}">` +
           `<div class="thumb"><img loading="lazy" src="${dEsc(c.thumb)}" alt="${dEsc(c.run)}"></div>` +
           `<div class="name">${dEsc(c.run)}</div>` +
-          `<div class="meta"><span class="det-badge ${st}">${badge}</span>${c.n_objects} objects · ${c.width}×${c.height} · ${dEsc((c.created_at || "").slice(0, 10))}</div>` +
+          `<div class="meta"><span class="det-badge ${st}">${badge}</span>` +
+          (c.n_sweep_pending ? `<span class="det-badge partial" title="Sweep finds count as FN until rejected">${c.n_sweep_pending} sweep to review</span>` : "") +
+          `${c.n_objects} objects · ${c.width}×${c.height} · ${dEsc((c.created_at || "").slice(0, 10))}</div>` +
           `<div class="mrates">${rows}</div></a>`;
       }).join("") || `<p class="help">No run matches the filters.</p>`;
     }
@@ -1170,9 +1178,12 @@
 
     function renderSummary() {
       const r = DET.view.report, m = DET.meta;
-      const sweep = r.sweep_done ? `${r.n_sweep_missed} logo(s) outside every box` : "not run";
+      const sweep = r.sweep_done ? `${r.n_sweep_missed} logo(s) outside every box` +
+        (r.n_sweep_rejected ? ` (${r.n_sweep_rejected} rejected by you)` : "") : "not run";
       D$("d-summary").innerHTML = `<b>${dEsc(r.run)}</b> · ${m.width}×${m.height} · ${r.n_objects} objects from ${m.n_detections} boxes · ` +
         `judge <b>${dEsc(r.judge || "none yet")}</b>: ${r.n_judged}/${r.n_objects} judged · sweep: ${dEsc(sweep)}` +
+        (r.n_sweep_pending ? ` · <a href="#" id="d-sweep-next" class="err" title="Sweep finds count as FN until you reject them. Click to review the next one">` +
+          `${r.n_sweep_pending} sweep find(s) to review</a>` : "") +
         (r.n_judged < r.n_objects ? ` · <span class="err">${r.n_objects - r.n_judged} not judged: counts incomplete</span>` : "") +
         (DET.spend ? ` · <span title="Estimated judge spend; see the Cost tab">≈ ${dUsd(DET.spend.run_usd)} spent (run) · ${dUsd(DET.spend.all_usd)} (all runs)` +
           (DET.spend.recent[0]?.usd_per_request != null ? ` · last ${dUsd(DET.spend.recent[0].usd_per_request, 5)}/call` : "") + "</span>" : "") +
@@ -1180,6 +1191,7 @@
           ? ` · <span title="Boxes labelled 'logo': the detector could not identify them, so they are not detections">dropped unidentified ('logo'): ` +
             Object.entries(m.n_generic_dropped).map(([k, n]) => `${dEsc(k)} ${n}`).join(", ") + "</span>"
           : "");
+      D$("d-sweep-next")?.addEventListener("click", (e) => {e.preventDefault(); nextSweepFind();});
     }
 
     // ---- image with boxes ----
@@ -1227,9 +1239,15 @@
         }
       }
       const idView = show !== "__objects" && boxMode() === "id";
-      for (const s of v.sweep.filter(() => !idView && (!f || (f.kind === "det" && f.key === "fn")))) {
-        boxes.push({...s, color: "var(--st-fn)", dash: `${sw} ${sw}`, tag: `FN (sweep) ${s.brand || s.visible_text || ""}`,
-          title: `Missed by every model (whole-image sweep)\n${s.brand || "?"} · ${s.visible_text || ""} · ${s.confidence}`, oid: null});
+      // Sweep finds: FN for every model until a human rejects them; rejected ones stay faint and
+      // clickable (to undo), hidden while a bar filter is on.
+      const sweepOn = !idView && (!f || (f.kind === "det" && f.key === "fn"));
+      for (const s of v.sweep.filter((s) => sweepOn && !(f && s.review === "reject"))) {
+        const rej = s.review === "reject", what = s.brand || s.visible_text || "";
+        boxes.push({...s, color: rej ? "var(--muted)" : "var(--st-fn)", dash: rej ? `${sw * 0.6} ${sw * 2.5}` : `${sw} ${sw}`, faint: rej,
+          tag: rej ? `rejected (sweep) ${what}` : `FN (sweep ${SWEEP_MARK[s.review] || "?"}) ${what}`,
+          title: `${rej ? "Rejected by you: not counted" : "Missed by every model (whole-image sweep)"} · ${SWEEP_STATE[s.review] || SWEEP_STATE.pending}\n` +
+            `${s.brand || "?"} · ${s.visible_text || ""} · ${s.confidence}\nClick to review`, oid: `sweep:${s.miss_id}`});
       }
       const svg = D$("d-svg");
       svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
@@ -1237,7 +1255,7 @@
         const sel = b.oid && b.oid === DET.sel;
         const ring = sel ? `<rect x="${b.x1}" y="${b.y1}" width="${b.x2 - b.x1}" height="${b.y2 - b.y1}" stroke-width="${sw * 3.5}" style="stroke:var(--panel);pointer-events:none"/>` : "";
         const rect = `<rect data-oid="${dEsc(b.oid || "")}" x="${b.x1}" y="${b.y1}" width="${b.x2 - b.x1}" height="${b.y2 - b.y1}" ` +
-          `style="stroke:${b.color}" stroke-width="${sel ? sw * 2 : sw}" stroke-dasharray="${b.dash}"><title>${dEsc(b.title)}</title></rect>`;
+          `style="stroke:${b.color}${b.faint ? ";opacity:.55" : ""}" stroke-width="${sel ? sw * 2 : sw}" stroke-dasharray="${b.dash}"><title>${dEsc(b.title)}</title></rect>`;
         const ty = b.y1 > fs * 1.2 ? b.y1 - sw * 1.5 : Math.min(b.y2 + fs, H - sw);
         // Right-hand boxes anchor their tag at the right edge so it stays inside the image.
         const right = b.x1 > W * 0.55;
@@ -1255,7 +1273,8 @@
           `${dEsc(show)} has no box with score ≥ ${threshold().toFixed(2)}${v.report.n_judged ? " and misses nothing" : "; run the judge to see its misses (FN)"}`}.</span>`) +
         statuses.map(([s, l]) => `<span><i style="background:var(--st-${s})"></i>${dEsc(l)}</span>`).join("") +
         (idView ? Object.keys(ID_NAMES).map((s) => `<span title="${dEsc(ID_HINTS[s])}"><i style="background:var(${ID_VARS[s]})"></i>ID ${ID_NAMES[s]}</span>`).join("") : "") +
-        (v.sweep.length && !idView ? `<span><i style="background:var(--st-fn)"></i>FN found by sweep (dotted)</span>` : "");
+        (v.sweep.length && !idView ? `<span title="? = not reviewed yet (counts), ✓ = you confirmed it"><i style="background:var(--st-fn)"></i>FN found by sweep (dotted, click to review)</span>` : "") +
+        (v.sweep.some((s) => s.review === "reject") && !idView && !f ? `<span><i style="background:var(--muted)"></i>sweep find you rejected (not counted)</span>` : "");
       renderFilterChip();
       labelShowOptions();
     }
@@ -1314,7 +1333,57 @@
       D$("d-objects").querySelectorAll("tr[data-i]").forEach((tr) => tr.classList.toggle("sel", DET.view.objects[Number(tr.dataset.i)]?.object_id === DET.sel));
     }
 
+    // ---- human review of sweep finds ----
+    const SWEEP_MARK = {accept: "✓", reject: "✗"};
+    const SWEEP_STATE = {
+      pending: "not reviewed yet: counts as FN for every model until you reject it",
+      accept: "confirmed by you: a real logo every model missed (FN)",
+      reject: "rejected by you: not a logo, not counted",
+    };
+
+    function renderSweepDetail(id) {
+      const v = DET.view, s = v.sweep.find((x) => x.miss_id === id);
+      if (!s) {D$("d-detail").innerHTML = `<p class="help">That sweep find is gone (a newer sweep replaced it).</p>`; return;}
+      const left = v.sweep.filter((x) => !x.review && x.miss_id !== id).length;
+      D$("d-detail").innerHTML = `<img src="${dEsc(s.crop)}" alt="sweep find ${dEsc(id)}">` +
+        `<div class="row"><b>sweep find ${dEsc(id)}</b><span class="help">${Math.round(s.x2 - s.x1)}×${Math.round(s.y2 - s.y1)} px</span></div>` +
+        `<p>The VLM <span class="det-mid" title="${dEsc(v.report.judge)}">${dEsc((v.report.judge || "").split(":").pop())}</span> ` +
+        `found <b>${dEsc(s.brand || "an unnamed logo")}</b> outside every model's box <span class="help">(${dEsc(s.confidence)})</span></p>` +
+        (s.visible_text ? `<p class="help">visible text: ${dEsc(s.visible_text)}</p>` : "") +
+        `<p>Status: <b>${dEsc(SWEEP_STATE[s.review || "pending"])}</b></p>` +
+        `<p class="row"><button class="act" id="d-sw-accept" ${s.review === "accept" ? "disabled" : ""} title="Keep it: a logo every model missed (FN for each)">✓ Real logo, missed</button>` +
+        `<button class="act" id="d-sw-reject" ${s.review === "reject" ? "disabled" : ""} title="The VLM was wrong: drop this find from every count">✗ Not a logo — remove</button>` +
+        (s.review ? `<button class="plain" id="d-sw-clear" title="Back to not reviewed (counts as FN)">undo</button>` : "") + `</p>` +
+        (left ? `<p><button class="plain" id="d-sw-next">next unreviewed (${left} left) →</button></p>` : "") +
+        `<p class="err" id="d-sw-err"></p>`;
+      for (const [btn, decision] of [["d-sw-accept", "accept"], ["d-sw-reject", "reject"], ["d-sw-clear", "clear"]]) {
+        const el = D$(btn);
+        if (el) el.onclick = () => reviewSweepFind(id, decision);
+      }
+      D$("d-sw-next")?.addEventListener("click", nextSweepFind);
+    }
+
+    async function reviewSweepFind(id, decision) {
+      try {
+        await detApi("/api/det/sweep_review", {}, {miss_id: id, decision, judge: DET.view.report.judge});
+        await loadDetView(true);  // counts change: rejected finds stop being FN
+      } catch (err) {
+        D$("d-sw-err").textContent = err.message;
+      }
+    }
+
+    // The next unreviewed sweep find after the selected one (wraps around).
+    function nextSweepFind() {
+      const all = DET.view.sweep, at = all.findIndex((x) => `sweep:${x.miss_id}` === DET.sel);
+      const next = [...all.slice(at + 1), ...all.slice(0, at + 1)].find((x) => !x.review);
+      if (!next) return;
+      if (boxMode() === "id") setBoxMode("det");
+      selectObject(`sweep:${next.miss_id}`);
+      D$("d-stage").scrollIntoView({behavior: "smooth", block: "nearest"});
+    }
+
     function renderDetail() {
+      if (DET.sel?.startsWith("sweep:")) {renderSweepDetail(DET.sel.slice(6)); return;}
       const v = DET.view, o = v?.objects.find((x) => x.object_id === DET.sel);
       if (!o) {D$("d-detail").innerHTML = `<p class="help">Click a box or a row of the Objects table.</p>`; return;}
       const verdicts = Object.entries(o.verdicts);
@@ -1462,11 +1531,12 @@
     }
 
     // ---- review job & new run ----
-    async function startDetReview() {
+    // "review" judges the crops, "sweep" asks for logos outside every box; one job per run.
+    async function startDetJob(kind, extra) {
       const judge = chosenVlm();
       if (!judge) {alert("Pick a VLM (provider:model)."); return;}
       try {
-        await detApi("/api/det/review", {}, {judge, sweep: D$("d-sweep").checked, rejudge: D$("d-rejudge").checked});
+        await detApi(`/api/det/${kind}`, {}, {judge, ...extra});
         watchDetReview(true);
       } catch (err) {alert(err.message);}
     }
@@ -1480,21 +1550,23 @@
           const [job, prog] = await Promise.all([detApi("/api/det/job"), detApi("/api/det/progress")]);
           const running = job.status === "running" || prog.status === "running";
           if (!running) {
-            if (job.status === "error") alert(`review failed: ${job.error}`);
+            if (job.status === "error") alert(`${job.kind || "review"} failed: ${job.error}`);
+            if (saw && job.kind === "sweep" && job.status === "done") alert(`Sweep with ${job.result.judge}: ${job.result.missed} logo(s) outside every box.`);
             if (saw) await selectDetRun(DET.run);
             return;
           }
           saw = true;
-          D$("d-review").disabled = true;
+          D$("d-review").disabled = D$("d-sweep").disabled = true;
           D$("d-progress").classList.remove("hidden");
-          loadDetSpend().catch(() => {});  // live cost of the running review
-          D$("d-progress").textContent = `Judging with ${prog.judge || "…"}: ${prog.done_units ?? 0}/${prog.total_units ?? "?"} sheets` +
-            `${prog.errors ? ` · ${prog.errors} failed` : ""}`;
+          loadDetSpend().catch(() => {});  // live cost of the running job
+          D$("d-progress").textContent = job.kind === "sweep"
+            ? `Sweeping the whole image with ${prog.judge || "…"} for logos outside every box…`
+            : `Judging with ${prog.judge || "…"}: ${prog.done_units ?? 0}/${prog.total_units ?? "?"} sheets` + `${prog.errors ? ` · ${prog.errors} failed` : ""}`;
           await new Promise((r) => setTimeout(r, 1000));
         }
       } finally {
         DET.polling = false;
-        D$("d-review").disabled = false;
+        D$("d-review").disabled = D$("d-sweep").disabled = false;
         D$("d-progress").classList.add("hidden");
       }
     }

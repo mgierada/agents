@@ -325,6 +325,17 @@ def write_crops(
         )
 
 
+def ensure_box_crop(loaded: LoadedRun, box: Box, name: str, settings: DetEvalSettings) -> Path:
+    """`crops/<name>.jpg` of a padded box, written the first time it is asked for."""
+    target: Path = loaded.paths.crops / f"{name}.jpg"
+    if not target.exists():
+        image: Image.Image = open_image(loaded.image).convert("RGB")
+        loaded.paths.crops.mkdir(parents=True, exist_ok=True)
+        area: tuple[int, int, int, int] = padded(box, settings.crop_pad, image.width, image.height)
+        image.crop(area).save(target, quality=settings.crop_quality)
+    return target
+
+
 def ensure_thumb(loaded: LoadedRun, max_px: int) -> Path:
     """The run's thumbnail, written from its image the first time."""
     target: Path = loaded.paths.thumb

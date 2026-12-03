@@ -22,10 +22,13 @@ from cleanup.deteval.api import (
     det_meta,
     det_runs,
     det_spend,
+    det_sweep,
+    det_sweep_review,
     det_upload,
     det_view,
     ui_preds,
 )
+from cleanup.deteval.api import det_review as ui_review
 from cleanup.deteval.build import guess_image, load_predictions, load_run, name_parts
 from cleanup.deteval.config import DetEvalSettings
 from cleanup.deteval.judge import (
@@ -461,6 +464,135 @@ def test_sweep_misses_count_as_fn_for_every_model(
     assert report.sweep_done
     assert report.n_sweep_missed == 1  # the second logo sits on the ampm box
     assert {m.model: (m.fn, m.fn_sweep) for m in report.models} == {"a": (2, 1), "b": (2, 1)}
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_sweep_on_its_own_judges_no_crop_and_always_runs_again(
+    settings: DetEvalSettings, inputs: dict[str, Path]
+) -> None:
+    init(settings, inputs)
+    paths = settings.run_paths("r1")
+
+    first: dict[str, Any] = det_sweep(settings, "r1", {})
+    det_sweep(settings, "r1", {})
+
+    assert first == {"judge": settings.judge, "usage": first["usage"], "missed": 1}
+    assert jsonl.read(paths.judgements) == []  # no crop judged
+    assert len(jsonl.read(paths.sweep)) == 2  # a second click sweeps again
+    assert jsonl.read(paths.review_log)[-1]["scope"] == {
+        "rejudge": False,
+        "sweep": True,
+        "objects": False,
+    }
+
+
+def sweep_counts(settings: DetEvalSettings) -> tuple[int, int, int, dict[str, int]]:
+    """(missed, pending, rejected, FN per model) for run r1 at t=0.25."""
+    report, _, _ = evaluate(load_run(settings, "r1"), None, 0.25, ("logo",), with_curve=False)
+    return (
+        report.n_sweep_missed,
+        report.n_sweep_pending,
+        report.n_sweep_rejected,
+        {m.model: m.fn for m in report.models},
+    )
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_sweep_find_counts_until_a_human_rejects_it(
+    settings: DetEvalSettings, inputs: dict[str, Path]
+) -> None:
+    init(settings, inputs)
+    det_sweep(settings, "r1", {})
+    find: dict[str, Any] = det_view(settings, "r1", None, 0.25, with_curve=False)["sweep"][0]
+
+    unreviewed = sweep_counts(settings)
+    det_sweep_review(settings, "r1", {"miss_id": find["miss_id"], "decision": "reject"})
+    rejected = sweep_counts(settings)
+    det_sweep_review(settings, "r1", {"miss_id": find["miss_id"], "decision": "accept"})
+    accepted = sweep_counts(settings)
+
+    assert find["review"] is None and find["brand"] == "Shell"
+    assert unreviewed == (1, 1, 0, {"a": 1, "b": 1})  # crops not judged: FN = sweep
+    assert rejected == (0, 0, 1, {"a": 0, "b": 0})
+    assert accepted == (1, 0, 0, {"a": 1, "b": 1})  # newest decision wins
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_clearing_a_review_and_a_new_sweep_reset_the_find(
+    settings: DetEvalSettings, inputs: dict[str, Path]
+) -> None:
+    init(settings, inputs)
+    det_sweep(settings, "r1", {})
+    first: str = det_view(settings, "r1", None, 0.25, with_curve=False)["sweep"][0]["miss_id"]
+    det_sweep_review(settings, "r1", {"miss_id": first, "decision": "reject"})
+    det_sweep_review(settings, "r1", {"miss_id": first, "decision": "clear"})
+    cleared = sweep_counts(settings)
+    det_sweep_review(settings, "r1", {"miss_id": first, "decision": "reject"})
+    det_sweep(settings, "r1", {})
+
+    second: str = det_view(settings, "r1", None, 0.25, with_curve=False)["sweep"][0]["miss_id"]
+
+    assert cleared[:3] == (1, 1, 0)
+    assert second != first  # finds of a new sweep get new ids, so they need a new review
+    assert sweep_counts(settings)[:3] == (1, 1, 0)
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_sweep_review_rejects_unknown_find_and_decision(
+    settings: DetEvalSettings, inputs: dict[str, Path]
+) -> None:
+    init(settings, inputs)
+    det_sweep(settings, "r1", {})
+
+    with pytest.raises(ValueError, match="unknown sweep find"):
+        det_sweep_review(settings, "r1", {"miss_id": "sw9_s000", "decision": "reject"})
+    with pytest.raises(ValueError, match="decision must be"):
+        det_sweep_review(settings, "r1", {"miss_id": "sw0_s000", "decision": "maybe"})
+    assert jsonl.read(settings.run_paths("r1").sweep_reviews) == []
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_sweep_find_crop_is_cut_on_first_request(
+    settings: DetEvalSettings, inputs: dict[str, Path]
+) -> None:
+    init(settings, inputs)
+    det_sweep(settings, "r1", {})
+    find: dict[str, Any] = det_view(settings, "r1", None, 0.25, with_curve=False)["sweep"][0]
+    det = DetRegistry(settings=settings)
+
+    crop: Path | None = det_file(det, find["crop"])
+
+    assert find["crop"] == f"/det/r1/crops/sweep_{find['miss_id']}.jpg"
+    assert crop is not None and crop.exists()
+    assert det_file(det, "/det/r1/crops/sweep_sw7_s000.jpg") is None
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_cli_sweep_reports_misses_and_spend(
+    settings: DetEvalSettings, inputs: dict[str, Path]
+) -> None:
+    init(settings, inputs)
+
+    result = CliRunner().invoke(
+        app, ["deteval", "sweep", "--run", "r1", "--runs-dir", str(settings.runs_dir)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "missed: 1 logo(s) outside every box" in result.output
+    assert "spend: this review" in result.output
+    assert jsonl.read(settings.run_paths("r1").judgements) == []
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_run_judge_from_the_ui_does_not_sweep(
+    settings: DetEvalSettings, inputs: dict[str, Path]
+) -> None:
+    init(settings, inputs)
+
+    ui_review(settings, "r1", {"sweep": True})
+
+    assert jsonl.read(settings.run_paths("r1").sweep) == []
+    assert len(jsonl.read(settings.run_paths("r1").judgements)) == 4
 
 
 @pytest.mark.usefixtures("fake_judge")

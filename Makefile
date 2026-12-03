@@ -28,7 +28,7 @@ DPREDS = $(foreach p,$(PREDS),--pred $(p))
 
 .DEFAULT_GOAL := help
 .PHONY: help install run dry-run run-vlm ollama-serve ollama-pull graph stats lint format typecheck test check clean clean-output \
-	deteval-init deteval-review deteval-report deteval-run ui \
+	deteval-init deteval-review deteval-sweep deteval-report deteval-run ui \
 	gallery-calib gallery-review gallery-resolve gallery-calibrate gallery-plot gallery-refine gallery-clean-labels
 
 help: ## Show available targets
@@ -80,6 +80,9 @@ deteval-init: ## Det eval: new run DRUN from IMAGE and PREDS="a=x.json b=y.json"
 
 deteval-review: ## Det eval: VLM verdict per object (DJUDGE=..., ARGS="--sweep --rejudge")
 	uv run cleanup deteval review --run $(DRUN) --judge $(DJUDGE) $(ARGS)
+
+deteval-sweep: ## Det eval: whole-image pass for logos outside every box (DJUDGE=...)
+	uv run cleanup deteval sweep --run $(DRUN) --judge $(DJUDGE)
 
 deteval-report: ## Det eval: TP/FP/FN/TN report at THRESHOLD (ARGS="--fail-under-precision 0.8")
 	uv run cleanup deteval report --run $(DRUN) --threshold $(THRESHOLD) $(ARGS)

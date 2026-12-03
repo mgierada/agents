@@ -62,10 +62,15 @@ class ObjectUnit:
 
 @dataclass(frozen=True)
 class DetReviewScope:
-    """What `review_run` does."""
+    """What `review_run` does.
+
+    `objects=False` with `sweep=True` is a sweep on its own (the UI's Sweep button): no crop is
+    judged and the whole image is swept again even if this judge already swept it.
+    """
 
     rejudge: bool = False
     sweep: bool = False
+    objects: bool = True
     max_units: int | None = None
 
 
@@ -75,8 +80,12 @@ def review_run(settings: DetEvalSettings, run: str, scope: DetReviewScope) -> di
     paths: DetRunPaths = loaded.paths
     targets: list[str] = read_targets(settings.target_list)
     pending: pl.DataFrame = pending_objects(loaded, settings.judge, scope.rejudge)
-    units: list[ObjectUnit] = build_units(pending, settings.montage_size)[: scope.max_units]
-    do_sweep: bool = scope.sweep and (scope.rejudge or not swept(paths, settings.judge))
+    units: list[ObjectUnit] = (
+        build_units(pending, settings.montage_size)[: scope.max_units] if scope.objects else []
+    )
+    do_sweep: bool = scope.sweep and (
+        scope.rejudge or not scope.objects or not swept(paths, settings.judge)
+    )
     if not units and not do_sweep:
         log.info("nothing_to_review", run=run, judge=settings.judge)
         return {}
@@ -127,7 +136,11 @@ def review_run(settings: DetEvalSettings, run: str, scope: DetReviewScope) -> di
                     "status": status,
                     "judge": settings.judge,
                     "effort": settings.judge_effort,
-                    "scope": {"rejudge": scope.rejudge, "sweep": do_sweep},
+                    "scope": {
+                        "rejudge": scope.rejudge,
+                        "sweep": do_sweep,
+                        "objects": scope.objects,
+                    },
                     "units": len(units),
                     "units_done": tracker.done_units,
                     "crops": sum(len(u.crop_ids) for u in units),
