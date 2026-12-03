@@ -122,6 +122,7 @@ class EvalReport(BaseModel):
     n_objects: int
     n_judged: int
     n_sweep_missed: int
+    n_identified: int = 0
     sweep_done: bool
     models: list[ModelMetrics]
     curve: list[CurvePoint]
@@ -341,9 +342,7 @@ def score_models(
     the sweep's logos outside every box."""
     dets: pl.DataFrame = detection_status(loaded.detections, truth, threshold, generic)
     objs: pl.DataFrame = object_status(loaded.detections, truth, loaded.models, threshold)
-    n_identified: int = count(truth, "verdict", "identified") + sum(
-        bool(m.get("brand")) for m in misses
-    )
+    n_identified: int = identified_logos(truth, misses)
     metrics: list[ModelMetrics] = [
         model_metrics(
             model=m,
@@ -356,6 +355,11 @@ def score_models(
         for m in loaded.models
     ]
     return metrics, dets, objs
+
+
+def identified_logos(truth: pl.DataFrame, misses: list[dict[str, Any]]) -> int:
+    """Logos the judge named a brand for: judged objects plus branded sweep misses."""
+    return count(truth, "verdict", "identified") + sum(bool(m.get("brand")) for m in misses)
 
 
 def curve(
@@ -480,6 +484,7 @@ def evaluate(
         n_objects=loaded.objects.height,
         n_judged=int(truth["verdict"].is_not_null().sum()),
         n_sweep_missed=len(misses),
+        n_identified=identified_logos(truth, misses),
         sweep_done=sweep_done,
         models=metrics,
         curve=curve(loaded, truth, generic, misses) if with_curve else [],

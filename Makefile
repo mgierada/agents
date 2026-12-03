@@ -28,8 +28,8 @@ DPREDS = $(foreach p,$(PREDS),--pred $(p))
 
 .DEFAULT_GOAL := help
 .PHONY: help install run dry-run run-vlm ollama-serve ollama-pull graph stats lint format typecheck test check clean clean-output \
-	deteval-init deteval-review deteval-report deteval-run deteval-ui \
-	gallery-calib gallery-review gallery-resolve gallery-calibrate gallery-plot gallery-ui gallery-refine gallery-clean-labels
+	deteval-init deteval-review deteval-report deteval-run ui \
+	gallery-calib gallery-review gallery-resolve gallery-calibrate gallery-plot gallery-refine gallery-clean-labels
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-14s %s\n", $$1, $$2}'
@@ -75,9 +75,6 @@ gallery-clean-labels: ## Gallery: detector labels dir NAME from RUN (ARGS="--dro
 gallery-plot: ## Gallery: calibration charts (PNG) into RUN/plots/
 	uv run cleanup gallery plot --run $(RUN) $(GARGS)
 
-gallery-ui: ## Gallery: label/review UI for RUN on http://127.0.0.1:8765
-	uv run cleanup gallery ui --run $(RUN) $(GARGS)
-
 deteval-init: ## Det eval: new run DRUN from IMAGE and PREDS="a=x.json b=y.json"
 	uv run cleanup deteval init --run $(DRUN) --image $(IMAGE) $(DPREDS)
 
@@ -91,8 +88,8 @@ deteval-run: ## Det eval for CI: init + review + report (IMAGE, PREDS, ARGS for 
 	uv run cleanup deteval run --run $(DRUN) --image $(IMAGE) $(DPREDS) --judge $(DJUDGE) \
 		--threshold $(THRESHOLD) $(ARGS)
 
-deteval-ui: ## Det eval: Detections UI on http://127.0.0.1:8766
-	uv run cleanup deteval ui
+ui: ## UI on http://127.0.0.1:8765: pick gallery cleanup (GALLERY, RUN) or detection eval
+	uv run cleanup ui --run $(RUN) $(GARGS)
 
 ollama-serve: ## Start local Ollama server
 	ollama serve

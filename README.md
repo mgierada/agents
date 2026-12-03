@@ -113,7 +113,7 @@ T=--target-list=../highfive-models/highfive_models/data_processing/target_lists/
 
 # 1. measuring stick: 300 stratified crops (1/3 suspects, 1/3 confusion pairs, 1/3 random)
 uv run cleanup gallery init --run calib $G $T --calibration-sample 300
-uv run cleanup gallery ui --run calib $G $T            # label them (keys 1-4), http://127.0.0.1:8765
+uv run cleanup ui --run calib $G $T                    # label them (keys 1-4), http://127.0.0.1:8765
 uv run cleanup gallery review --run calib $G $T --judge claude:claude-haiku-5-5
 uv run cleanup gallery review --run calib $G $T --judge claude:claude-opus-5-5
 uv run cleanup gallery calibrate --run calib $G $T     # compare judges, tune flag thresholds
@@ -122,7 +122,7 @@ uv run cleanup gallery calibrate --run calib $G $T     # compare judges, tune fl
 uv run cleanup gallery init --run top20 $G $T --top-brands 20
 uv run cleanup gallery review --run top20 $G $T --max-units 50   # budget cap; re-run to continue
 uv run cleanup gallery resolve --run top20 $G $T --min-confidence medium
-uv run cleanup gallery ui --run top20 $G $T            # before/after, override, Resolve button
+uv run cleanup ui --run top20 $G $T                    # before/after, override, Resolve button
 ```
 
 **Subsets** (`init`): `--brands a,b`, `--top-brands N` (priority order), `--suspects-only`,
@@ -326,7 +326,7 @@ uv run cleanup deteval init --image test_dir/<run>_<model>.png \
 uv run cleanup deteval review --run scene1                       # Haiku by default
 uv run cleanup deteval review --run scene1 --judge claude:claude-opus-5-5 --sweep
 uv run cleanup deteval report --run scene1 --threshold 0.25     # newest judge, or --judge
-uv run cleanup deteval ui                                       # http://127.0.0.1:8766
+uv run cleanup ui                                              # http://127.0.0.1:8765
 ```
 
 **Input**: one prediction JSON per model (`{model_id, frames: [{width, height, file,
@@ -384,8 +384,12 @@ name `<run>_<model_id>.json`, which also gives the default run name and alias.
 is below; `report.md` is appended to `$GITHUB_STEP_SUMMARY` when set. Needs judge credentials
 (e.g. `ANTHROPIC_API_KEY`) in the CI environment.
 
-**UI**: `cleanup deteval ui` serves only the Detections tab; `cleanup gallery ui` shows it next
-to the gallery tabs. Image with boxes coloured by outcome per model (or by judge verdict),
+**UI**: `make ui` (`cleanup ui`) opens a start page with both tools: gallery cleanup (needs
+`--gallery-dir` and `--run`; greyed out with the reason otherwise) and detection eval. Detection
+eval opens on a grid of every run: thumbnail, judged progress, each model's precision / recall /
+FP / identification precision at a shared score threshold; search by run or model id, filter by
+judged state and model, sort by date or rate. Click a run for its detail (URL
+`#/det/run/<run>`, bookmarkable): image with boxes coloured by outcome per model (or by judge verdict),
 threshold slider (metrics recomputed server-side), precision/recall-vs-threshold chart (click
 to set the threshold), per-label and label-vs-judge tables, object detail with every judge's
 verdict, **Run judge** with a VLM picked from a list (configured judges, judges used in the

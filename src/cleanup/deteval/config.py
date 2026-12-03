@@ -49,6 +49,8 @@ class DetEvalSettings(BaseSettings):
 
     # Report.
     threshold: float = Field(default=0.25, ge=0.0, le=1.0)
+    # Runs grid: longest edge of a run's thumbnail.
+    thumb_px: int = Field(default=480, ge=64)
     ui_refresh_seconds: int = Field(default=5, ge=1)
     ui_judges: list[str] = Field(
         default_factory=lambda: [
@@ -136,6 +138,11 @@ class DetRunPaths:
     def report_dir(self) -> Path:
         """metrics.json, report.md and plots of the last `report`."""
         return self.root / "report"
+
+    @property
+    def thumb(self) -> Path:
+        """Small copy of the image for the runs grid (made on first request)."""
+        return self.root / "thumb.jpg"
 
     def image_file(self, suffix: str) -> Path:
         """The run's copy of the image."""

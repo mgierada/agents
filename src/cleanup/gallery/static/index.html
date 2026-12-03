@@ -371,7 +371,45 @@
         --m0: #ececea; --m1: #b29cff; --m2: #7c9cff; --m3: #e3a44a;
       }
     }
-    body.det-only .g-only { display: none !important; }
+    /* One page, three views: landing (app-home), gallery cleanup (app-gallery), detection eval
+       (app-det). Each app's header controls and tabs carry g-only / d-only. */
+    body:not(.app-gallery) .g-only { display: none !important; }
+    body:not(.app-det) .d-only { display: none !important; }
+    .home-link { color: inherit; text-decoration: none; }
+    .apps { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+    .apps a { padding: 3px 10px; color: var(--muted); text-decoration: none; }
+    .apps a.on { background: var(--accent); color: var(--panel); }
+    .apps a.off { opacity: 0.5; pointer-events: none; }
+    .home { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; max-width: 900px; margin: 40px auto; }
+    .home a { display: block; padding: 20px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; color: var(--text); text-decoration: none; }
+    .home a:hover { border-color: var(--accent); }
+    .home a.off { opacity: 0.55; pointer-events: none; }
+    .home h2 { margin: 0 0 6px; font-size: 17px; }
+    .home p { margin: 4px 0; color: var(--muted); }
+    /* Detection-eval runs grid: one card per run (thumbnail, inputs, each model's rates). */
+    .det-runs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 12px; }
+    .det-run { display: flex; flex-direction: column; gap: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px; color: var(--text); text-decoration: none; min-width: 0; }
+    .det-run:hover { border-color: var(--accent); }
+    .det-run .thumb { height: 170px; background: var(--bg); }
+    .det-run .thumb img { max-width: 100%; max-height: 100%; object-fit: contain; }
+    .det-run .name { font-family: ui-monospace, monospace; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .det-run .meta { color: var(--muted); font-size: 12px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .det-run .mrates { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+    .det-model-stats { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; }
+    .det-model-stats h3 { margin: 0 0 2px; font-size: 14px; }
+    .det-model-stats h4 { margin: 10px 0 6px; }
+    .det-model-stats .tiles { margin-bottom: 0; }
+    .det-model-stats .tile { flex: 1 0 150px; min-width: 0; background: var(--bg); }
+    .det-model-stats .tile.counts { flex: 2 0 260px; }
+    .mhelp { cursor: help; color: var(--muted); font-size: 12px; margin-left: 2px; padding: 0 2px; border-radius: 3px; }
+    .mhelp:hover, .mhelp:focus-visible { color: var(--accent); outline: none; }
+    #help-tip { position: fixed; z-index: 50; max-width: 360px; padding: 8px 10px; background: var(--panel); color: var(--text);
+      border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); font-size: 12px; line-height: 1.45;
+      white-space: pre-line; pointer-events: none; }
+    #help-tip[hidden] { display: none; }
+    .det-badge { font-size: 11px; border: 1px solid var(--line); border-radius: 10px; padding: 0 7px; color: var(--muted); }
+    .det-badge.done { border-color: var(--st-tp); color: var(--text); }
+    .det-badge.none { border-color: var(--st-unjudged); color: var(--text); }
     .det-layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(260px, 1fr); gap: 16px; align-items: start; }
     @media (max-width: 900px) { .det-layout { grid-template-columns: 1fr; } }
     .det-stage { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
@@ -436,7 +474,11 @@
 
 <body>
   <header>
-    <h1 id="title">Gallery Audit</h1>
+    <h1 id="title"><a href="#/" class="home-link" title="Back to the start page">Cleanup</a></h1>
+    <nav class="apps" id="apps">
+      <a href="#/gallery" id="app-gallery">Gallery cleanup</a>
+      <a href="#/det" id="app-det">Detection eval</a>
+    </nav>
     <label class="help g-only" title="Runs of this gallery (agent_audit/); each browser tab can show a different one">run
       <select id="run-picker"><option>loading…</option></select></label>
     <span class="stats g-only" id="stats"></span>
@@ -447,8 +489,8 @@
       <button data-tab="brands" class="g-only">Brand stats</button>
       <button data-tab="log" class="g-only">Change log</button>
       <button data-tab="cost" class="g-only">Cost</button>
-      <button data-tab="det" id="det-tabbtn" class="hidden" title="Two detectors' boxes on one image, judged by a VLM (cleanup deteval)">Detections</button>
-      <button data-tab="det-cost" id="det-cost-tabbtn" class="hidden" title="Estimated VLM judge spend of detection-eval runs">Detection cost</button>
+      <button data-tab="det-runs" class="d-only" title="Every detection-eval run; click one for its detail">Runs</button>
+      <button data-tab="det-cost" class="d-only" title="Estimated VLM judge spend of detection-eval runs">Cost</button>
     </nav>
     <span style="flex:1"></span>
     <label class="help g-only">min judge confidence
@@ -460,14 +502,60 @@
     <button class="act g-only" id="resolve" title="Recompute decisions from flags, judge and your labels">Resolve</button>
     <button class="act g-only" id="refine" title="New gallery dir (manifest, embeddings, crops link) from this run's keep + relabel decisions">Refine gallery</button>
   </header>
-  <div id="job" class="hidden" title="Background step of this run (resolve, accept relabels, refine)">
+  <div id="job" class="hidden g-only" title="Background step of this run (resolve, accept relabels, refine)">
     <b id="job-kind"></b><progress id="job-bar" max="100" value="0"></progress><span id="job-text" class="stats"></span>
   </div>
-  <div id="progress" class="hidden" title="Live state of cleanup gallery review for this run (review_progress.json)">
+  <div id="progress" class="hidden g-only" title="Live state of cleanup gallery review for this run (review_progress.json)">
     <b>Review</b><progress id="progress-bar" max="1" value="0"></progress><span id="progress-text" class="stats"></span>
   </div>
 
-  <section id="tab-crops">
+  <section id="tab-home" class="hidden">
+    <main>
+      <div class="home">
+        <a href="#/gallery" id="home-gallery">
+          <h2>Gallery cleanup</h2>
+          <p>Audit a logo gallery: VLM verdicts per crop, your labels, resolve and refine.</p>
+          <p id="home-gallery-note"></p>
+        </a>
+        <a href="#/det" id="home-det">
+          <h2>Detection evaluation</h2>
+          <p>Compare detectors on one image: boxes judged by a VLM, detection and identification TP / FP / FN / TN.</p>
+          <p id="home-det-note"></p>
+        </a>
+      </div>
+    </main>
+  </section>
+
+  <section id="tab-det-runs" class="hidden">
+    <div class="bar det-bar">
+      <div class="grp">
+        <span class="grp-h">Runs</span>
+        <div class="ctrls">
+          <label>search <input id="dr-q" type="search" placeholder="run or model id" size="22"></label>
+          <label title="How much of the run the default judge has seen">judged <select id="dr-status">
+            <option value="">all</option><option value="none">not judged</option><option value="partial">partly</option><option value="done">fully</option>
+          </select></label>
+          <label title="Only runs with this model; sorting by a rate then uses this model">model <select id="dr-model"></select></label>
+          <label>sort <select id="dr-sort">
+            <option value="new">newest</option><option value="old">oldest</option><option value="name">name</option>
+            <option value="precision">precision ↓</option><option value="recall">recall ↓</option><option value="id_precision">identification precision ↓</option>
+            <option value="fp">FP ↓</option><option value="objects">objects ↓</option>
+          </select></label>
+          <label title="Card rates count boxes with at least this score; opening a run keeps it">score ≥
+            <input type="range" id="dr-thr" min="0" max="1" step="0.01" value="0.25">
+            <input type="number" id="dr-thr-n" min="0" max="1" step="0.01" value="0.25" style="width:64px"></label>
+          <span class="help" id="dr-count"></span>
+          <button class="plain" id="d-new">New run…</button>
+        </div>
+      </div>
+    </div>
+    <main>
+      <div class="det-model-stats hidden" id="dr-stats"></div>
+      <div class="det-runs" id="dr-grid"></div>
+    </main>
+  </section>
+
+  <section id="tab-crops" class="hidden">
     <div class="bar" id="filters">
       <label>brand <select id="f-brand">
           <option value="">all</option>
@@ -608,7 +696,8 @@
       <div class="grp">
         <span class="grp-h">View</span>
         <div class="ctrls">
-        <label title="Detection-eval runs (CLEANUP_DETEVAL_RUNS_DIR, default data/deteval)">run <select id="d-run"></select></label>
+        <a href="#/det" title="All runs">← runs</a>
+        <span class="det-mid" id="d-run-name" style="max-width:280px"></span>
         <label title="Verdicts used as ground truth; default: the judge with the most verdicts">judge <select id="d-judge"></select></label>
         <label title="A box counts as predicted when its score is at least this">score ≥
           <input type="range" id="d-thr" min="0" max="1" step="0.01" value="0.25">
@@ -631,7 +720,6 @@
         <label title="Also ask the judge for logos outside every box (counted as FN for every model)"><input type="checkbox" id="d-sweep"> sweep</label>
         <label title="Judge again objects this judge already judged (newest verdict wins)"><input type="checkbox" id="d-rejudge"> re-judge</label>
         <button class="act" id="d-review">Run judge</button>
-        <button class="plain" id="d-new">New run…</button>
         </div>
       </div>
     </div>
@@ -751,9 +839,60 @@
       fp_unrecognisable: "label names a brand, judge found the logo unrecognisable", fn: "generic label on a logo the judge identified",
       tn: "generic label on an unrecognisable logo: no claim"};
     const idChip = (s) => s ? ` <span class="help" title="${dEsc(ID_HINTS[s])}">ID ${dEsc(ID_NAMES[s])}</span>` : "";
+    // Metric definitions: one source for every ⓘ tooltip (run cards, model panel, run detail, curves).
+    const METRIC_HELP = {
+      precision: "Detection precision = TP / (TP + FP).\nOf the model's boxes with score ≥ t, the share on something the judge called a logo (identified or unrecognisable). " +
+        "FP = boxes on non-logos, plus a second box on an object already boxed (duplicate).",
+      recall: "Detection recall (relative) = TP / (TP + FN).\nOf the logos in the candidate pool, the share the model boxed at score ≥ t. " +
+        "The pool is every object any model boxed (at any score) that the judge called a logo, plus logos the whole-image sweep found. " +
+        "Relative: logos no model boxed and the sweep missed are not counted, so this is an upper bound on true recall.",
+      f1: "F1 = 2 · P · R / (P + R).\nHarmonic mean of detection precision and relative recall: high only when both are.",
+      fpr: "False positive rate = FP / (FP + TN).\nOf the judged non-logo candidates (things at least one model boxed), the share this model boxed at score ≥ t. " +
+        "TN = non-logo candidates it has no box ≥ t on. Background nobody boxed is not counted, so this is a rate over hard negatives, not over the whole image.",
+      id_precision: "Identification precision = ID TP / (ID TP + ID FP).\nOf the detected logos whose label names a brand, the share naming the brand the judge identified. " +
+        "ID FP = another brand (wrong brand), or a brand named on a logo the judge found unrecognisable (unverified). Uses the label of the model's top box on the object.",
+      id_recall: "Identification recall = ID TP / (ID TP + wrong brand + ID FN).\nOf the logos the model detected and the judge identified, the share it named right. " +
+        "ID FN = a generic 'logo' label on an identified logo. Logos it never boxed are not counted here (they are detection FNs).",
+      e2e_recall: "End-to-end recall = ID TP / every logo the judge identified.\nFound and named right, out of all identified logos in the pool (plus branded sweep finds): " +
+        "the share of nameable logos this model fully gets. Penalised by both detection misses and wrong names.",
+    };
+    const helpTip = (k) => `<span class="mhelp" tabindex="0" role="button" data-help="${dEsc(METRIC_HELP[k])}" aria-label="${dEsc(METRIC_HELP[k])}">ⓘ</span>`;
+
+    // One floating tooltip for every [data-help] element: instant on hover or keyboard focus,
+    // click / tap pins it (native title tooltips are slow and absent on touch).
+    (() => {
+      const tip = document.createElement("div");
+      tip.id = "help-tip"; tip.setAttribute("role", "tooltip"); tip.hidden = true;
+      document.body.appendChild(tip);
+      let pinned = null;
+      const show = (el) => {
+        tip.textContent = el.dataset.help; tip.hidden = false;
+        const b = el.getBoundingClientRect(), t = tip.getBoundingClientRect();
+        const left = Math.min(Math.max(8, b.left + b.width / 2 - t.width / 2), innerWidth - t.width - 8);
+        const below = b.bottom + 6 + t.height < innerHeight;
+        tip.style.left = `${left}px`;
+        tip.style.top = `${below ? b.bottom + 6 : b.top - t.height - 6}px`;
+      };
+      const hide = () => {if (!pinned) tip.hidden = true;};
+      const target = (e) => e.target.closest?.("[data-help]");
+      document.addEventListener("mouseover", (e) => {const el = target(e); if (el && !pinned) show(el);});
+      document.addEventListener("mouseout", (e) => {if (target(e)) hide();});
+      document.addEventListener("focusin", (e) => {const el = target(e); if (el) show(el);});
+      document.addEventListener("focusout", (e) => {if (target(e)) hide();});
+      document.addEventListener("click", (e) => {
+        const el = target(e);
+        if (el?.classList.contains("mhelp")) {
+          e.preventDefault(); e.stopPropagation();  // inside a run card: explain, don't open it
+          pinned = pinned === el ? null : el;
+          if (pinned) show(el); else tip.hidden = true;
+        } else if (pinned) {pinned = null; tip.hidden = true;}
+      }, true);
+      document.addEventListener("keydown", (e) => {if (e.key === "Escape") {pinned = null; tip.hidden = true;}});
+      addEventListener("scroll", () => {if (!tip.hidden) {pinned = null; tip.hidden = true;}}, true);
+    })();
     const OTHER_JUDGE = "__other";
     const DET = {run: null, meta: null, view: null, curve: [], sel: null, timer: null, polling: null, ready: null,
-      filter: null, sorts: {}};  // filter: {model, kind: "det" | "id", key, name} from a clicked bar segment
+      filter: null, sorts: {}, cards: null, cardTimer: null};  // filter: {model, kind: "det" | "id", key, name} from a clicked bar segment
 
     function stChip(s) {return `<span class="st st-${dEsc(s)}" title="${dEsc(ST_HINTS[s] || s)}">${dEsc(ST_NAMES[s] || s)}</span>`;}
     const modelColor = (i) => `var(--m${i % 4})`;
@@ -814,11 +953,14 @@
       return DET.ready;
     }
 
-    async function setupDet(preferRun = null) {
-      D$("d-run").onchange = () => selectDetRun(D$("d-run").value);
+    async function setupDet() {
       D$("d-judge").onchange = () => loadDetView(true);
-      D$("d-thr").oninput = () => {D$("d-thr-n").value = D$("d-thr").value; scheduleView();};
-      D$("d-thr-n").onchange = () => {D$("d-thr").value = Math.min(1, Math.max(0, Number(D$("d-thr-n").value) || 0)); D$("d-thr-n").value = D$("d-thr").value; scheduleView();};
+      // One threshold for the runs grid and the run detail: moving either moves both.
+      D$("d-thr").oninput = () => {setThreshold(D$("d-thr").value); scheduleView();};
+      D$("d-thr-n").onchange = () => {setThreshold(D$("d-thr-n").value); scheduleView();};
+      D$("dr-thr").oninput = () => {setThreshold(D$("dr-thr").value); scheduleCards();};
+      D$("dr-thr-n").onchange = () => {setThreshold(D$("dr-thr-n").value); scheduleCards();};
+      for (const id of ["dr-q", "dr-status", "dr-model", "dr-sort"]) D$(id).oninput = renderCards;
       for (const id of ["d-tags", "d-tn"]) D$(id).onchange = renderStage;
       document.querySelectorAll('input[name="d-mode"]').forEach((r) => r.onchange = () => setBoxMode(r.value));
       D$("d-show").onchange = () => {DET.filter = null; renderStage(); renderReport();};
@@ -834,14 +976,111 @@
       D$("d-f-create").onclick = createRun;
       const config = await detApi("/api/det/config", {det_run: null});
       fillVlm(config.judges, config.default_judge);
-      D$("d-thr").value = D$("d-thr-n").value = config.default_threshold;
-      const runs = await detApi("/api/det/runs", {det_run: null});
-      fillRunPicker(runs);
-      const fromUrl = new URLSearchParams(location.search).get("det_run");
-      const pick = [fromUrl, preferRun, runs[0]?.run].find((r) => r && runs.some((x) => x.run === r));
-      if (pick) await selectDetRun(pick);
-      else D$("d-summary").innerHTML = "No detection-eval runs yet. Create one with <b>New run…</b> or <code>cleanup deteval init</code>.";
-      watchDetReview();
+      setThreshold(config.default_threshold);
+    }
+
+    function setThreshold(value) {
+      const t = Math.min(1, Math.max(0, Number(value) || 0));
+      for (const id of ["d-thr", "d-thr-n", "dr-thr", "dr-thr-n"]) D$(id).value = t;
+    }
+
+    // ---- runs grid ----
+    function scheduleCards() {
+      clearTimeout(DET.cardTimer);
+      DET.cardTimer = setTimeout(() => loadCards().catch((e) => alert(e.message)), 150);
+    }
+
+    async function loadCards() {
+      DET.cards = await detApi("/api/det/cards", {det_run: null, threshold: threshold()});
+      const models = [...new Set(DET.cards.flatMap((c) => c.models.map((m) => m.model)))].sort();
+      const keep = D$("dr-model").value;
+      D$("dr-model").innerHTML = `<option value="">any</option>` + models.map((m) => `<option value="${dEsc(m)}">${dEsc(m)}</option>`).join("");
+      D$("dr-model").value = models.includes(keep) ? keep : "";
+      renderCards();
+    }
+
+    const judgedState = (c) => c.n_judged === 0 ? "none" : c.n_judged < c.n_objects ? "partial" : "done";
+
+    function renderCards() {
+      const cards = DET.cards || [];
+      const q = D$("dr-q").value.trim().toLowerCase(), status = D$("dr-status").value;
+      const model = D$("dr-model").value, sort = D$("dr-sort").value;
+      const rated = (c) => model ? c.models.filter((m) => m.model === model) : c.models;
+      const best = (c, key) => Math.max(-1, ...rated(c).map((m) => m[key] ?? -1));
+      const shown = cards.filter((c) =>
+        (!q || [c.run, ...c.models.map((m) => m.model), ...Object.values(c.model_ids)].some((x) => String(x).toLowerCase().includes(q))) &&
+        (!status || judgedState(c) === status) && (!model || c.models.some((m) => m.model === model)));
+      const by = {
+        new: (a, b) => (b.created_at || "").localeCompare(a.created_at || ""),
+        old: (a, b) => (a.created_at || "").localeCompare(b.created_at || ""),
+        name: (a, b) => a.run.localeCompare(b.run),
+        objects: (a, b) => b.n_objects - a.n_objects,
+      }[sort] || ((a, b) => best(b, sort) - best(a, sort));
+      shown.sort(by);
+      renderModelStats(shown, model);
+      D$("dr-count").textContent = `${shown.length} of ${cards.length} run${cards.length === 1 ? "" : "s"} · rates at score ≥ ${threshold().toFixed(2)}`;
+      if (!cards.length) {
+        D$("dr-grid").innerHTML = `<p class="help">No detection-eval runs yet. Create one with <b>New run…</b> or <code>cleanup deteval init</code>.</p>`;
+        return;
+      }
+      D$("dr-grid").innerHTML = shown.map((c) => {
+        const st = judgedState(c);
+        const badge = {none: "not judged", partial: `${c.n_judged}/${c.n_objects} judged`, done: "judged"}[st];
+        const rows = c.models.map((m) => `<span class="det-mid" title="${dEsc(m.model)}">${dEsc(m.model)}</span>` +
+          `<span data-help="P = ${dEsc(METRIC_HELP.precision)}\n\nR = ${dEsc(METRIC_HELP.recall)}\n\nFP = false positive boxes at score ≥ t\n\nID P = ${dEsc(METRIC_HELP.id_precision)}">` +
+          `P ${dPct(m.precision)} · R ${dPct(m.recall)} · FP ${m.fp} · ID P ${dPct(m.id_precision)}</span>`).join("");
+        return `<a class="det-run" href="#/det/run/${encodeURIComponent(c.run)}" title="Open ${dEsc(c.run)}">` +
+          `<div class="thumb"><img loading="lazy" src="${dEsc(c.thumb)}" alt="${dEsc(c.run)}"></div>` +
+          `<div class="name">${dEsc(c.run)}</div>` +
+          `<div class="meta"><span class="det-badge ${st}">${badge}</span>${c.n_objects} objects · ${c.width}×${c.height} · ${dEsc((c.created_at || "").slice(0, 10))}</div>` +
+          `<div class="mrates">${rows}</div></a>`;
+      }).join("") || `<p class="help">No run matches the filters.</p>`;
+    }
+
+    // Chosen model over the runs shown: rates from pooled counts (one image has few objects, so
+    // a per-run rate swings), with the mean of per-run rates underneath. Recomputed on every
+    // threshold or filter change.
+    function renderModelStats(shown, model) {
+      const el = D$("dr-stats");
+      el.classList.toggle("hidden", !model);
+      if (!model) return;
+      const rows = shown.flatMap((c) => c.models.filter((m) => m.model === model).map((m) => ({...m, n_identified: c.n_identified})));
+      const sum = (k) => rows.reduce((a, m) => a + (m[k] || 0), 0);
+      const ratio = (n, d) => d ? n / d : null;
+      const tp = sum("tp"), fp = sum("fp"), fn = sum("fn"), tn = sum("tn");
+      const idTp = sum("id_tp"), idFp = sum("id_fp");
+      const precision = ratio(tp, tp + fp), recall = ratio(tp, tp + fn);
+      const pooled = {
+        precision, recall, fpr: ratio(fp, fp + tn),
+        f1: precision != null && recall != null && precision + recall ? 2 * precision * recall / (precision + recall) : null,
+        id_precision: ratio(idTp, idTp + idFp), id_recall: ratio(idTp, idTp + sum("id_fp_wrong_brand") + sum("id_fn")),
+        e2e_recall: ratio(idTp, sum("n_identified")),
+      };
+      const mean = (k) => {
+        const v = rows.map((m) => m[k]).filter((x) => x != null);
+        const avg = v.length ? v.reduce((a, x) => a + x, 0) / v.length : null;
+        return v.length ? `mean per run ${k === "f1" ? avg.toFixed(3) : dPct(avg)} (${v.length} run${v.length === 1 ? "" : "s"})` : "no run defines it";
+      };
+      const tile = (k, label) => `<div class="tile"><div class="k">${label} ${helpTip(k)}</div>` +
+        `<div class="v">${k === "f1" ? (pooled.f1 == null ? "n/a" : pooled.f1.toFixed(3)) : dPct(pooled[k])}</div><div class="s">${mean(k)}</div></div>`;
+      const unjudged = sum("unjudged");
+      el.innerHTML = `<h3><span class="det-mid" style="display:inline">${dEsc(model)}</span></h3>` +
+        `<p class="help" style="margin:0">Pooled over ${rows.length} run${rows.length === 1 ? "" : "s"} shown (search and judged filters apply), boxes with score ≥ ${threshold().toFixed(2)}: ` +
+        `counts summed, then the rate.${unjudged ? ` ${unjudged} object(s) not judged yet are left out.` : ""}</p>` +
+        `<h4>Detection: did the model find a logo?</h4><div class="tiles">` +
+        tile("precision", "precision") + tile("recall", "recall (relative)") + tile("f1", "F1") + tile("fpr", "false positive rate") +
+        `<div class="tile counts"><div class="k">counts</div><div class="v" style="font-size:16px">TP ${tp} · FP ${fp} · FN ${fn} · TN ${tn}</div>` +
+        `<div class="s">FP incl. ${sum("fp_duplicate")} duplicate · FN incl. ${sum("fn_sweep")} sweep · ${sum("emitted")} boxes</div></div></div>` +
+        `<h4>Identification: is the detected logo's brand right?</h4><div class="tiles">` +
+        tile("id_precision", "precision") + tile("id_recall", "recall") + tile("e2e_recall", "end-to-end recall") +
+        `<div class="tile counts"><div class="k">counts</div><div class="v" style="font-size:16px">TP ${idTp} · FP ${idFp} · FN ${sum("id_fn")} · TN ${sum("id_tn")}</div>` +
+        `<div class="s">FP: ${sum("id_fp_wrong_brand")} wrong brand · ${sum("id_fp_unrecognisable")} unverified</div></div></div>`;
+    }
+
+    // Detail of one run (#/det/run/<run>); reloads only when the run changes.
+    async function openDetRun(run) {
+      if (DET.run !== run) await selectDetRun(run);
+      else await loadDetView(true);
     }
 
     // VLM dropdown: configured judges (+ ones used in the run), "other…" for any spec.
@@ -882,18 +1121,9 @@
       }
     }
 
-    function fillRunPicker(runs) {
-      D$("d-run").innerHTML = runs.length
-        ? runs.map((r) => `<option value="${dEsc(r.run)}">${dEsc(r.run)} · ${dEsc((r.models || []).join(" vs "))}</option>`).join("")
-        : "<option value=''>no runs</option>";
-    }
-
     async function selectDetRun(run) {
       DET.run = run; DET.sel = null; DET.spend = null; DET.filter = null;
-      D$("d-run").value = run;
-      const url = new URL(location.href);
-      url.searchParams.set("det_run", run);
-      history.replaceState(null, "", url);
+      D$("d-run-name").textContent = run; D$("d-run-name").title = run;
       const m = DET.meta = await detApi("/api/det/meta");
       fillJudgeSelect(m);
       fillVlm(m.judges, m.default_judge);
@@ -901,8 +1131,8 @@
       D$("d-show").innerHTML = `<option value="__objects">all objects (judge verdict)</option>` +
         m.models.map((x) => `<option value="${dEsc(x)}">${dEsc(x)}</option>`).join("");
       D$("d-show").value = "__objects";
-      D$("d-thr").value = D$("d-thr-n").value = m.default_threshold;
       await loadDetView(true);
+      watchDetReview();
     }
 
     function scheduleView() {
@@ -922,9 +1152,11 @@
     // Estimated judge spend, same source and numbers as the gallery's Cost tab.
     const dUsd = (v, digits = 2) => v == null ? "n/a" : `$${v.toFixed(v < 1 && digits === 2 ? 4 : digits)}`;
     async function loadDetSpend() {
-      if (!DET.run) return;
-      D$("d-cost-run").textContent = `run ${DET.run}`;
-      const s = DET.spend = await detApi("/api/det/spend");
+      const run = DET.run || (await detApi("/api/det/runs", {det_run: null}))[0]?.run;
+      if (!run) {D$("d-cost-summary").textContent = "No detection-eval runs yet."; return;}
+      D$("d-cost-run").textContent = `run ${run}`;
+      const s = await detApi("/api/det/spend", {det_run: run});
+      if (run === DET.run) DET.spend = s;
       if (DET.view) renderSummary();
       D$("d-cost-summary").textContent = `This run ≈ ${dUsd(s.run_usd)} · all detection-eval runs ≈ ${dUsd(s.all_usd)}` +
         (s.unpriced_judges.length ? ` · not priced (excluded): ${s.unpriced_judges.join(", ")}` : "");
@@ -1116,11 +1348,11 @@
       D$("d-counts-help").textContent = `At score ≥ ${r.threshold.toFixed(2)}. FP includes second boxes on one object; FN includes sweep misses. ` +
         "Recall is relative: logos no model boxed are not counted. FPR = FP / (FP + TN) over judged candidates.";
       D$("d-tiles").innerHTML = r.models.map((m, i) =>
-        `<div class="tile" title="${dEsc(m.model)} at score ≥ ${r.threshold.toFixed(2)}"><div class="k"><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${modelColor(i)}"></i> <span class="det-mid" style="display:inline">${dEsc(m.model)}</span></div>` +
-        `<div class="v">${dPct(m.precision)} <span class="s">precision</span></div>` +
-        `<div class="s">recall (rel.) ${dPct(m.recall)} · F1 ${m.f1 == null ? "n/a" : m.f1.toFixed(3)} · FPR ${dPct(m.fpr)}</div>` +
-        `<div class="s">${m.emitted} boxes · identification: precision ${dPct(m.id_precision)} · recall ${dPct(m.id_recall)} · ` +
-        `<span title="right brand / every logo the judge identified">end-to-end ${dPct(m.e2e_recall)}</span></div></div>`).join("");
+        `<div class="tile"><div class="k" title="${dEsc(m.model)} at score ≥ ${r.threshold.toFixed(2)}"><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${modelColor(i)}"></i> <span class="det-mid" style="display:inline">${dEsc(m.model)}</span></div>` +
+        `<div class="v">${dPct(m.precision)} <span class="s">precision ${helpTip("precision")}</span></div>` +
+        `<div class="s">recall (rel.) ${helpTip("recall")} ${dPct(m.recall)} · F1 ${helpTip("f1")} ${m.f1 == null ? "n/a" : m.f1.toFixed(3)} · FPR ${helpTip("fpr")} ${dPct(m.fpr)}</div>` +
+        `<div class="s">${m.emitted} boxes · identification: precision ${helpTip("id_precision")} ${dPct(m.id_precision)} · recall ${helpTip("id_recall")} ${dPct(m.id_recall)} · ` +
+        `end-to-end ${helpTip("e2e_recall")} ${dPct(m.e2e_recall)}</div></div>`).join("");
       const S = ["tp", "fp", "fn", "tn"];
       D$("d-st-legend").innerHTML = S.map((s) => `<span title="${dEsc(ST_HINTS[s])}"><i style="background:var(--st-${s})"></i>${ST_NAMES[s]}</span>`).join("");
       stackRows(D$("d-counts"), "det", r.models, S.map((s) => ({key: s, field: s, name: ST_NAMES[s], color: `var(--st-${s})`,
@@ -1198,7 +1430,7 @@
           `<div class="tip hidden"></div></div>`;
       }).join("");
       D$("d-curve-legend").innerHTML = CURVE_SERIES.map((c) =>
-        `<span><svg width="26" height="10" style="vertical-align:middle;margin-right:5px"><line x1="1" x2="25" y1="5" y2="5" style="stroke:${c.color}" stroke-width="2.25" stroke-dasharray="${c.dash}" stroke-linecap="round"/></svg>${c.name}</span>`).join("") +
+        `<span><svg width="26" height="10" style="vertical-align:middle;margin-right:5px"><line x1="1" x2="25" y1="5" y2="5" style="stroke:${c.color}" stroke-width="2.25" stroke-dasharray="${c.dash}" stroke-linecap="round"/></svg>${c.name} ${helpTip(c.key)}</span>`).join("") +
         `<span>· dotted grey line: current threshold</span>`;
       const charts = [...box.querySelectorAll(".det-curve")];
       const at = (ev, svg) => {
@@ -1336,8 +1568,7 @@
       try {
         const res = await detApi("/api/det/init", {det_run: null}, {run: D$("d-f-run").value.trim(), image: D$("d-f-image").value.trim(), preds});
         D$("d-dlg").close();
-        fillRunPicker(await detApi("/api/det/runs", {det_run: null}));
-        await selectDetRun(res.run);
+        location.hash = `#/det/run/${encodeURIComponent(res.run)}`;
       } catch (err) {D$("d-f-err").textContent = err.message;}
     }
   </script>
@@ -1381,7 +1612,7 @@
         history.replaceState(null, "", url);
       }
       HARD = new Set(meta.hard_flags);
-      $("title").textContent = `Gallery Audit · ${meta.run}`;
+      document.title = `Gallery cleanup · ${meta.run}`;
       const d = meta.summary.decisions || {};
       $("stats").textContent = `${meta.n_crops} crops · ${meta.n_judged} judged · ${meta.n_labelled} labelled by you` +
         (meta.has_decisions ? ` · ${Object.entries(d).map(([k, v]) => `${k} ${v}`).join(" · ")}` : " · not resolved yet");
@@ -1675,11 +1906,22 @@
       if ($("f-review").value && !document.querySelector(".other:not(.hidden), .rejudge:not(.hidden)")) loadItems();  // keep a review view live
     }
 
+    // Every view and its URL hash; showTab keeps the hash in step (replaceState: no re-route).
+    const TAB_HASH = {home: "#/", crops: "#/gallery", brands: "#/gallery/brands", log: "#/gallery/log", cost: "#/gallery/cost",
+      "det-runs": "#/det", "det-cost": "#/det/cost"};
+    const TAB_APP = {home: "home", crops: "gallery", brands: "gallery", log: "gallery", cost: "gallery", "det-runs": "det", det: "det", "det-cost": "det"};
+
     async function showTab(name) {
-      document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
-      for (const t of ["crops", "brands", "log", "cost", "det", "det-cost"]) $(`tab-${t}`).classList.toggle("hidden", t !== name);
-      if (name === "det") initDet().catch((err) => alert(err.message));
-      if (name === "det-cost") initDet().then(loadDetSpend).catch((err) => alert(err.message));
+      const app = TAB_APP[name];
+      for (const a of ["home", "gallery", "det"]) document.body.classList.toggle(`app-${a}`, a === app);
+      $("app-gallery").classList.toggle("on", app === "gallery"); $("app-det").classList.toggle("on", app === "det");
+      document.title = {home: "Cleanup", gallery: "Gallery cleanup", det: "Detection eval"}[app];
+      // The run detail belongs to the Runs tab.
+      document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === (name === "det" ? "det-runs" : name)));
+      for (const t of Object.keys(TAB_APP)) $(`tab-${t}`).classList.toggle("hidden", t !== name);
+      const hash = name === "det" ? `#/det/run/${encodeURIComponent(DET.run || "")}` : TAB_HASH[name];
+      if (location.hash !== hash) history.replaceState(null, "", hash);
+      if (name === "det-cost") loadDetSpend().catch((err) => alert(err.message));
       if (name === "cost") {
         const s = await loadSpend();
         $("cost-summary").textContent = `This run ≈ ${usd(s.run_usd)} · all runs of this gallery ≈ ${usd(s.all_usd)}` +
@@ -1829,7 +2071,7 @@
     for (const id of ["bs-sort", "bs-order", "bs-top", "bs-min"]) $(id).onchange = loadBrandStats;
     $("bs-more").onclick = () => loadMoreBrands().catch((err) => alert(err.message));
 
-    document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => showTab(b.dataset.tab));
+    document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {location.hash = TAB_HASH[b.dataset.tab];});
     $("prev").onclick = () => {if (offset > 0) {offset = Math.max(0, offset - LIMIT); loadItems();} };
     $("next").onclick = () => {if (offset + LIMIT < total) {offset += LIMIT; loadItems();} };
     $("run-picker").onchange = (e) => {
@@ -1915,19 +2157,50 @@
       else if (KEYS[e.key] && items[sel]) {e.preventDefault(); label(sel, KEYS[e.key]);}
     });
 
+    // ---- start page and routing --------------------------------------------------------
+    // #/ start page · #/gallery[/brands|log|cost] · #/det (runs) · #/det/run/<run> · #/det/cost
+    let MODE = null, galleryReady = null;
+
+    function initGallery() {
+      galleryReady ||= (async () => {
+        initLayout(); loadRuns(); await loadMeta(); markRun(); poll(); setInterval(poll, 1000 * (meta.refresh_seconds || 10));
+        await initFilters(); await loadItems(); watchJob();
+      })();
+      return galleryReady;
+    }
+
+    function renderHome() {
+      const g = MODE.gallery, d = MODE.deteval;
+      $("home-gallery").classList.toggle("off", !g.available);
+      $("app-gallery").classList.toggle("off", !g.available);
+      $("home-gallery-note").textContent = g.available ? `${g.name} · run ${g.run} · ${g.note}` : `Not available: ${g.note.replace(/^not available: /, "")}`;
+      $("home-det-note").textContent = `${d.runs} run${d.runs === 1 ? "" : "s"} in ${d.runs_dir}`;
+    }
+
+    async function route() {
+      const [app, ...rest] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
+      try {
+        if (app === "gallery" && MODE.gallery.available) {
+          showTab({brands: "brands", log: "log", cost: "cost"}[rest[0]] || "crops");
+          await initGallery();
+        } else if (app === "det") {
+          await initDet();
+          if (rest[0] === "cost") showTab("det-cost");
+          else if (rest[0] === "run" && rest[1]) {await openDetRun(rest[1]); showTab("det");}
+          else {showTab("det-runs"); await loadCards();}
+        } else {
+          renderHome(); showTab("home");
+        }
+      } catch (err) {alert(err.message);}
+    }
+
     (async () => {
-      // `cleanup gallery ui` serves both tabs sets; `cleanup deteval ui` only Detections.
-      const mode = await (await fetch("/api/mode")).json();
-      if (mode.deteval) ["det-tabbtn", "det-cost-tabbtn"].forEach((id) => $(id).classList.remove("hidden"));
-      if (!mode.gallery) {
-        document.body.classList.add("det-only");
-        $("title").textContent = document.title = "Detection Eval";
-        $("det-cost-tabbtn").textContent = "Cost";
-        showTab("det");
-        return;
-      }
-      if (new URLSearchParams(location.search).get("det_run")) showTab("det");
-      initLayout(); loadRuns(); await loadMeta(); markRun(); poll(); setInterval(poll, 1000 * (meta.refresh_seconds || 10)); await initFilters(); await loadItems(); watchJob();
+      MODE = await (await fetch("/api/mode")).json();
+      // Old links (?det_run=<run>) open that run's detail.
+      const legacy = new URLSearchParams(location.search).get("det_run");
+      if (legacy && !location.hash) history.replaceState(null, "", `${location.pathname}#/det/run/${encodeURIComponent(legacy)}`);
+      window.addEventListener("hashchange", route);
+      await route();
     })();
   </script>
 </body>

@@ -7,7 +7,6 @@ report   detection and identification TP / FP / FN / TN per model at a threshold
          metrics.json, report.md, PNGs;
          --fail-under-* gates for CI
 run      init (if needed) + review + report in one go, for CI
-ui       browser UI: image with boxes, threshold slider, charts, re-judge
 """
 
 from pathlib import Path
@@ -289,18 +288,3 @@ def check_gates(result: EvalReport, gates: Gates) -> None:
     if failures:
         typer.echo("gate failed:\n  " + "\n  ".join(failures), err=True)
         raise typer.Exit(code=1)
-
-
-@app.command()
-def ui(
-    port: Annotated[int, typer.Option(help="Local port")] = 8766,
-    run: Annotated[str | None, typer.Option(help="Run to open [newest]")] = None,
-    runs_dir: RunsDir = None,
-    target_list: TargetList = None,
-) -> None:
-    """Browser UI on 127.0.0.1: boxes on the image, threshold slider, charts, re-judge."""
-    from cleanup.gallery.server import serve_deteval
-
-    settings: DetEvalSettings = settings_from(runs_dir=runs_dir, target_list=target_list)
-    configure_logging()
-    serve_deteval(settings=settings, run=run, port=port)

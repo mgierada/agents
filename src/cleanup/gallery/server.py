@@ -1,9 +1,3 @@
-"""Local review UI: label crops, compare before/after, and see every change.
-
-Serves one static page plus a small JSON API on 127.0.0.1. Human labels are appended to the
-run's events.jsonl (never rewritten), so the full history of every crop stays visible.
-"""
-
 import json
 import mimetypes
 import re
@@ -21,6 +15,7 @@ import polars as pl
 import structlog
 
 from cleanup.deteval.api import (
+    det_cards,
     det_config,
     det_init,
     det_judge_object,
@@ -29,6 +24,7 @@ from cleanup.deteval.api import (
     det_review,
     det_runs,
     det_spend,
+    det_thumb,
     det_upload,
     det_view,
 )
@@ -449,19 +445,17 @@ def det_get(det: DetRegistry, path: str, query: dict[str, str]) -> Any:
         return det_runs(det.settings)
     if path == "/api/det/config":
         return det_config(det.settings)
+    if path == "/api/det/cards":
+        return det_cards(det.settings, threshold=query_threshold(det, query))
     run: str = det.run(query.get("det_run"))
     if path == "/api/det/meta":
         return det_meta(det.settings, run)
     if path == "/api/det/view":
-        try:
-            threshold: float = float(query.get("threshold") or det.settings.threshold)
-        except ValueError as exc:
-            raise ValueError("threshold must be a number") from exc
         return det_view(
             det.settings,
             run,
             judge=query.get("judge") or None,
-            threshold=min(1.0, max(0.0, threshold)),
+            threshold=query_threshold(det, query),
             with_curve=query.get("curve", "1") != "0",
         )
     if path == "/api/det/progress":
@@ -471,6 +465,15 @@ def det_get(det: DetRegistry, path: str, query: dict[str, str]) -> Any:
     if path == "/api/det/job":
         return det.job(run).snapshot()
     raise KeyError(path)
+
+
+def query_threshold(det: DetRegistry, query: dict[str, str]) -> float:
+    """`?threshold=` clamped to [0, 1]; the configured default when absent."""
+    try:
+        threshold: float = float(query.get("threshold") or det.settings.threshold)
+    except ValueError as exc:
+        raise ValueError("threshold must be a number") from exc
+    return min(1.0, max(0.0, threshold))
 
 
 def det_post(det: DetRegistry, path: str, query: dict[str, str], body: dict[str, Any]) -> Any:
@@ -502,6 +505,8 @@ def det_file(det: DetRegistry, path: str) -> Path | None:
         return None
     try:
         root: Path = det.settings.run_paths(det.run(run)).root
+        if not sub and name == "thumb.jpg":
+            return det_thumb(det.settings, run)
     except ValueError:
         return None
     file: Path = root.joinpath(*sub, name)
@@ -530,12 +535,12 @@ def api_runs(registry: RunRegistry) -> list[dict[str, Any]]:
 
 
 def make_handler(
-    registry: RunRegistry | None, det: DetRegistry | None = None
+    registry: RunRegistry | None, det: DetRegistry | None = None, gallery_note: str = ""
 ) -> type[BaseHTTPRequestHandler]:
     """Request handler; each request picks its run with `?run=` (default: the served run).
 
-    Without a gallery `registry` only the detection-eval API is served; without `det` only
-    the gallery's. `/api/mode` tells the page which tabs to show.
+    Without a gallery `registry` only the detection-eval API is served (`gallery_note` says
+    why); without `det` only the gallery's. `/api/mode` tells the landing page what to offer.
     """
 
     class Handler(BaseHTTPRequestHandler):
@@ -550,13 +555,7 @@ def make_handler(
             if url.path in ("/", "/index.html"):
                 return self.send_bytes(page(), "text/html; charset=utf-8")
             if url.path == "/api/mode":
-                return self.send_json(
-                    {
-                        "gallery": registry is not None,
-                        "deteval": det is not None,
-                        "det_default_run": det.default if det else None,
-                    }
-                )
+                return self.send_json(ui_mode(registry, det, gallery_note))
             if url.path.startswith(("/api/det/", "/det/")):
                 return self.det_get(url.path, query)
             if registry is None:
@@ -992,24 +991,40 @@ def api_job(state: RunState) -> dict[str, Any]:
     return state.job.snapshot()
 
 
-def serve(settings: GallerySettings, run: str, port: int) -> None:
-    """Serve the UI (opening on `run`; any run of the gallery can be picked) until interrupted.
+def ui_mode(registry: RunRegistry | None, det: DetRegistry | None, note: str) -> dict[str, Any]:
+    """What the landing page offers: each app's availability and a one-line summary."""
+    gallery: dict[str, Any] = {"available": registry is not None, "note": note}
+    if registry is not None:
+        gallery |= {
+            "name": registry.settings.gallery_dir.resolve().name,
+            "run": registry.default,
+        }
+    return {
+        "gallery": gallery,
+        "deteval": {
+            "available": det is not None,
+            "runs": len(det_runs(det.settings)) if det else 0,
+            "runs_dir": str(det.settings.runs_dir) if det else "",
+        },
+    }
 
-    The Detections tab shows detection-eval runs from the default `CLEANUP_DETEVAL_RUNS_DIR`.
+
+def serve_ui(gallery: GallerySettings, run: str, deteval: DetEvalSettings, port: int) -> None:
+    """Serve the one UI (landing page, gallery cleanup, detection eval) until interrupted.
+
+    The gallery part needs run `run` of `gallery`; without it only detection eval is offered
+    and the landing page says why.
     """
-    registry = RunRegistry(settings=settings, default=run)
-    state: RunState = registry.get(run)
-    det = DetRegistry(settings=DetEvalSettings())
-    log.info("ui", url=f"http://127.0.0.1:{port}", run=run, crops=state.items.height)
-    listen(make_handler(registry, det), port)
-
-
-def serve_deteval(settings: DetEvalSettings, run: str | None, port: int) -> None:
-    """Serve the UI with only the Detections tab (no gallery needed) until interrupted."""
-    runs: list[dict[str, Any]] = det_runs(settings)
-    default: str | None = run or (runs[0]["run"] if runs else None)
-    log.info("ui", url=f"http://127.0.0.1:{port}", runs_dir=str(settings.runs_dir), run=default)
-    listen(make_handler(None, DetRegistry(settings=settings, default=default)), port)
+    registry: RunRegistry | None = RunRegistry(settings=gallery, default=run)
+    note: str = ""
+    try:
+        state: RunState = registry.get(run)
+        note = f"{state.items.height:,} crops"
+    except Exception as exc:  # noqa: BLE001 - any load failure only disables the gallery part
+        registry, note = None, f"not available: {exc}"
+    det = DetRegistry(settings=deteval)
+    log.info("ui", url=f"http://127.0.0.1:{port}", gallery=note, det_runs=str(deteval.runs_dir))
+    listen(make_handler(registry, det, gallery_note=note), port)
 
 
 def listen(handler: type[BaseHTTPRequestHandler], port: int) -> None:

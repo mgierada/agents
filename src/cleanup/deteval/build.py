@@ -325,6 +325,16 @@ def write_crops(
         )
 
 
+def ensure_thumb(loaded: LoadedRun, max_px: int) -> Path:
+    """The run's thumbnail, written from its image the first time."""
+    target: Path = loaded.paths.thumb
+    if not target.exists():
+        image: Image.Image = open_image(loaded.image).convert("RGB")
+        image.thumbnail((max_px, max_px))
+        image.save(target, quality=85)
+    return target
+
+
 def save_predictions(paths: DetRunPaths, predictions: dict[str, Path]) -> None:
     """Keep the exact input files with the run, named by alias."""
     paths.predictions.mkdir(parents=True, exist_ok=True)

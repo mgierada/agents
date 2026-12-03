@@ -6,7 +6,14 @@ import re
 from pathlib import Path
 from typing import Any
 
-from cleanup.deteval.build import LoadedRun, guess_image, init_run, load_run, name_parts
+from cleanup.deteval.build import (
+    LoadedRun,
+    ensure_thumb,
+    guess_image,
+    init_run,
+    load_run,
+    name_parts,
+)
 from cleanup.deteval.config import DetEvalSettings
 from cleanup.deteval.metrics import evaluate, sweep_misses
 from cleanup.deteval.review import DetReviewScope, judge_object, review_run
@@ -16,6 +23,33 @@ from cleanup.gallery.pricing import spend_report
 UPLOADS_DIR = "_uploads"
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+# Every count (the runs grid pools them per model) and the per-run rates.
+CARD_FIELDS: tuple[str, ...] = (
+    "model",
+    "emitted",
+    "tp",
+    "fp",
+    "fp_duplicate",
+    "fn",
+    "fn_sweep",
+    "tn",
+    "unjudged",
+    "precision",
+    "recall",
+    "f1",
+    "fpr",
+    "id_tp",
+    "id_fp",
+    "id_fp_wrong_brand",
+    "id_fp_unrecognisable",
+    "id_fn",
+    "id_tn",
+    "id_precision",
+    "id_recall",
+    "e2e_recall",
+)
+# (run, threshold, input mtimes) -> card; a card is recomputed when a run's files change.
+_CARD_CACHE: dict[tuple[str, float, tuple[float, ...]], dict[str, Any]] = {}
 
 
 def det_runs(settings: DetEvalSettings) -> list[dict[str, Any]]:
@@ -34,6 +68,51 @@ def det_runs(settings: DetEvalSettings) -> list[dict[str, Any]]:
             }
         )
     return sorted(rows, key=lambda r: r["created_at"] or "", reverse=True)
+
+
+def det_cards(settings: DetEvalSettings, threshold: float) -> list[dict[str, Any]]:
+    """Every run for the runs grid, newest first: inputs, judging progress and each model's
+    rates at `threshold` against the default judge (the one with most verdicts)."""
+    if not settings.runs_dir.exists():
+        return []
+    cards: list[dict[str, Any]] = [
+        run_card(settings, run_json.parent.name, threshold)
+        for run_json in settings.runs_dir.glob("*/run.json")
+    ]
+    return sorted(cards, key=lambda c: c["created_at"] or "", reverse=True)
+
+
+def run_card(settings: DetEvalSettings, run: str, threshold: float) -> dict[str, Any]:
+    """One run's card, cached until run.json, judgements or sweep change."""
+    paths = settings.run_paths(run)
+    stamp: tuple[float, ...] = tuple(
+        p.stat().st_mtime if p.exists() else 0.0
+        for p in (paths.run_json, paths.judgements, paths.sweep)
+    )
+    key: tuple[str, float, tuple[float, ...]] = (run, threshold, stamp)
+    if key not in _CARD_CACHE:
+        loaded: LoadedRun = load_run(settings, run)
+        report, _, _ = evaluate(loaded, None, threshold, settings.generic_labels, with_curve=False)
+        _CARD_CACHE[key] = {
+            "run": run,
+            "created_at": loaded.meta.get("created_at"),
+            "width": loaded.meta["width"],
+            "height": loaded.meta["height"],
+            "model_ids": loaded.meta["model_ids"],
+            "n_objects": report.n_objects,
+            "n_judged": report.n_judged,
+            "n_identified": report.n_identified,
+            "judge": report.judge,
+            "threshold": threshold,
+            "models": [m.model_dump(include=set(CARD_FIELDS)) for m in report.models],
+            "thumb": f"/det/{run}/thumb.jpg",
+        }
+    return _CARD_CACHE[key]
+
+
+def det_thumb(settings: DetEvalSettings, run: str) -> Path:
+    """The run's thumbnail file (written on first request)."""
+    return ensure_thumb(load_run(settings, run), settings.thumb_px)
 
 
 def det_config(settings: DetEvalSettings) -> dict[str, Any]:

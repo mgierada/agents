@@ -35,6 +35,53 @@ def load_env() -> None:
 
 
 @app.command()
+def ui(
+    run: Annotated[str, typer.Option("--run", help="Gallery run to open")] = "full",
+    gallery_dir: Annotated[
+        Path | None, typer.Option(help="Logo-audit dir (analysis.parquet, crops/, labels)")
+    ] = None,
+    runs_dir: Annotated[
+        Path | None, typer.Option(help="Gallery runs [<gallery-dir>/agent_audit]")
+    ] = None,
+    target_list: Annotated[
+        Path | None, typer.Option(help="Target list, one brand per line [gallery brands]")
+    ] = None,
+    aliases: Annotated[Path | None, typer.Option(help='Alias JSON {"old": "new"}')] = None,
+    det_runs_dir: Annotated[
+        Path | None, typer.Option(help="Detection-eval runs [data/deteval]")
+    ] = None,
+    port: Annotated[int, typer.Option(help="Local port")] = 8765,
+) -> None:
+    """Browser UI on 127.0.0.1: pick gallery cleanup or detection eval.
+
+    The gallery part needs `--gallery-dir` with run `--run`; without it only detection eval
+    is offered.
+    """
+    from cleanup.deteval.config import DetEvalSettings
+    from cleanup.gallery.config import GallerySettings
+    from cleanup.gallery.server import serve_ui
+
+    def given(**values: Any) -> dict[str, Any]:
+        """Only the options set on the command line (env / .env fill the rest)."""
+        return {k: v for k, v in values.items() if v is not None}
+
+    configure_logging()
+    serve_ui(
+        gallery=GallerySettings(
+            **given(
+                gallery_dir=gallery_dir,
+                runs_dir=runs_dir,
+                target_list=target_list,
+                aliases=aliases,
+            )
+        ),
+        run=run,
+        deteval=DetEvalSettings(**given(runs_dir=det_runs_dir)),
+        port=port,
+    )
+
+
+@app.command()
 def run(
     data_dir: Annotated[Path | None, typer.Option(help="Dataset root (images/, labels/)")] = None,
     output_dir: Annotated[Path | None, typer.Option(help="Where the clean copy goes")] = None,

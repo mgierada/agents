@@ -6,7 +6,6 @@ resolve    flags + judge + your labels -> decisions, before/after per brand
 calibrate  judge and flag precision against your labels
 refine     new gallery dir from the resolved decisions (keep + relabel), kNN left to highfive
 clean-labels  detector labels for retraining: label files minus not-a-logo / duplicate boxes
-ui         label crops, compare before/after, browse the change log
 """
 
 import json
@@ -30,7 +29,6 @@ from cleanup.gallery.refine import REFINE_NAME, refine_gallery
 from cleanup.gallery.resolve import CONFIDENCE_RANK, resolve_run
 from cleanup.gallery.review import ReviewScope, review_run
 from cleanup.gallery.run import init_run
-from cleanup.gallery.server import serve
 from cleanup.gallery.subset import Subset
 
 app = typer.Typer(no_args_is_help=True, help=__doc__)
@@ -326,20 +324,3 @@ def plot(
     configure_logging()
     for path in plot_run(settings, run):
         typer.echo(path)
-
-
-@app.command()
-def ui(
-    run: Run,
-    port: Annotated[int, typer.Option(help="Local port")] = 8765,
-    gallery_dir: GalleryDir = None,
-    runs_dir: RunsDir = None,
-    target_list: TargetList = None,
-    aliases: Aliases = None,
-) -> None:
-    """Browser UI on 127.0.0.1: label crops, see before/after, browse every change."""
-    settings: GallerySettings = settings_from(
-        gallery_dir=gallery_dir, runs_dir=runs_dir, target_list=target_list, aliases=aliases
-    )
-    configure_logging()
-    serve(settings, run, port)

@@ -10,6 +10,7 @@ import polars as pl
 import pytest
 from langchain_core.messages import BaseMessage
 from langchain_core.runnables import RunnableLambda
+from PIL import Image
 from pydantic import BaseModel, ValidationError
 from typer.testing import CliRunner
 
@@ -38,7 +39,7 @@ from cleanup.deteval.report import Gates, gate_failures, write_report
 from cleanup.deteval.review import DetReviewScope, judge_object, review_run
 from cleanup.deteval.schema import PredictionFile
 from cleanup.gallery import jsonl
-from cleanup.gallery.server import DetRegistry, det_file, det_get
+from cleanup.gallery.server import DetRegistry, det_file, det_get, ui_mode
 from tests.conftest import write_image
 
 WIDTH, HEIGHT = 200, 100
@@ -584,6 +585,46 @@ def test_ui_view_and_files(settings: DetEvalSettings, inputs: dict[str, Path]) -
     assert det_file(det, "/det/nope/image.jpg") is None
     with pytest.raises(ValueError, match="unknown"):
         det_get(det, "/api/det/meta", {"det_run": "../etc"})
+
+
+def test_runs_grid_cards_follow_threshold_and_new_verdicts(
+    settings: DetEvalSettings, inputs: dict[str, Path], fake_judge: None
+) -> None:
+    init(settings, inputs)
+    det = DetRegistry(settings=settings)
+
+    before: dict[str, Any] = det_get(det, "/api/det/cards", {"threshold": "0.25"})[0]
+    review_run(settings, "r1", DetReviewScope())
+    after: dict[str, Any] = det_get(det, "/api/det/cards", {"threshold": "0.25"})[0]
+    low: dict[str, Any] = det_get(det, "/api/det/cards", {"threshold": "0.1"})[0]
+
+    assert (before["run"], before["n_objects"], before["n_judged"]) == ("r1", 4, 0)
+    assert after["n_judged"] == 4  # cache keyed on judgements.jsonl, not stale
+    assert after["n_identified"] == 2  # ampm, nascar: end-to-end recall's denominator
+    a: dict[str, Any] = next(m for m in after["models"] if m["model"] == "a")
+    assert (a["tp"], a["fp"], a["precision"]) == (2, 1, pytest.approx(2 / 3))
+    assert next(m for m in low["models"] if m["model"] == "a")["fp"] == 2
+    assert after["thumb"] == "/det/r1/thumb.jpg"
+
+
+def test_thumbnail_is_written_on_first_request(
+    settings: DetEvalSettings, inputs: dict[str, Path]
+) -> None:
+    init(settings, inputs)
+    det = DetRegistry(settings=settings)
+
+    thumb: Path | None = det_file(det, "/det/r1/thumb.jpg")
+
+    assert thumb is not None and thumb.exists()
+    with Image.open(thumb) as image:
+        assert max(image.size) <= settings.thumb_px
+
+
+def test_ui_mode_offers_detection_eval_without_a_gallery(settings: DetEvalSettings) -> None:
+    mode: dict[str, Any] = ui_mode(None, DetRegistry(settings=settings), "not available: no run")
+
+    assert mode["gallery"] == {"available": False, "note": "not available: no run"}
+    assert mode["deteval"]["available"] and mode["deteval"]["runs"] == 0
 
 
 def test_ui_config_lists_judges_without_any_run(settings: DetEvalSettings) -> None:
