@@ -1,10 +1,3 @@
-"""Settings, suites, model specs and file layout of regression runs.
-
-A suite is a regression dataset of highfive-models (ground-truth CSV + frame dir). An entry is
-one model variant run over a suite: its predictions are added to one detection-eval run per
-image under `<runs_dir>/<suite>/images/<stem>/`, so verdicts are shared by all entries.
-"""
-
 import re
 import tomllib
 from dataclasses import dataclass
@@ -16,11 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from cleanup.deteval.config import DetEvalSettings
 
-ALIAS_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
-SUITE_DATA_DIR = Path("highfive_models/regression_tests")
-# suite -> (ground-truth CSV under regression_test_dataset/, frame dir name). The CSV is read
-# from the highfive checkout; the frames from a copy of its frame dir in runs_dir (copied once
-# by hand): an image is in the suite while its frame is there, so removing one = deleting it.
+ALIAS_PATTERN: re.Pattern[str] = re.compile(pattern=r"^[A-Za-z0-9_-]+$")
 SUITE_FILES: dict[str, tuple[str, str]] = {
     "submodel_1": ("regression_dataset_submodel1.csv", "submodel_1_images"),
     "submodel_1_mod_content": (
@@ -28,40 +17,6 @@ SUITE_FILES: dict[str, tuple[str, str]] = {
         "submodel_1_mod_content_images",
     ),
 }
-
-
-class RegressSettings(BaseSettings):
-    """Regression settings. Override via `CLEANUP_REGRESS_*` env vars or `.env`."""
-
-    model_config = SettingsConfigDict(
-        env_prefix="CLEANUP_REGRESS_", env_file=".env", extra="ignore"
-    )
-
-    runs_dir: Path = Path("data/regress")
-    # Checkout of highfive-models: runs the predictions and holds the suites.
-    highfive_dir: Path = Path("../highfive-models")
-    presets: Path = Path("regress_presets.toml")
-    # Strip `___vN` brand-variation suffixes before comparing labels (pickup and status).
-    normalize_variations: bool = False
-    # Lines of the prediction log the UI shows.
-    log_tail_lines: int = Field(default=200, ge=1)
-
-    def suite(self, name: str) -> "Suite":
-        """The named suite; ValueError for unknown names."""
-        if name not in SUITE_FILES:
-            raise ValueError(f"unknown suite {name!r}; one of {', '.join(SUITE_FILES)}")
-        csv_name, images = SUITE_FILES[name]
-        data: Path = self.highfive_dir / SUITE_DATA_DIR
-        return Suite(
-            name=name,
-            csv=data / "regression_test_dataset" / csv_name,
-            images_dir=self.runs_dir / images,
-            root=self.runs_dir / name,
-        )
-
-    def det_settings(self, suite: "Suite", base: DetEvalSettings | None = None) -> DetEvalSettings:
-        """Detection-eval settings whose runs are the suite's images."""
-        return (base or DetEvalSettings()).model_copy(update={"runs_dir": suite.images_root})
 
 
 @dataclass(frozen=True)
@@ -145,6 +100,40 @@ class ReviewPaths:
     def review_queue(self) -> Path:
         """Crops the current or last review set out to judge."""
         return self.root / "review_queue.json"
+
+
+class RegressSettings(BaseSettings):
+    """Regression settings. Override via `CLEANUP_REGRESS_*` env vars or `.env`."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="CLEANUP_REGRESS_", env_file=".env", extra="ignore"
+    )
+
+    runs_dir: Path = Path("data/regress")
+    # Checkout of highfive-models: only runs the predictions (its script, in its own uv env).
+    # Suites (ground-truth CSV and frames) live in runs_dir.
+    highfive_dir: Path = Path("../highfive-models")
+    presets: Path = Path("regress_presets.toml")
+    # Strip `___vN` brand-variation suffixes before comparing labels (pickup and status).
+    normalize_variations: bool = False
+    # Lines of the prediction log the UI shows.
+    log_tail_lines: int = Field(default=200, ge=1)
+
+    def suite(self, name: str) -> Suite:
+        """The named suite; ValueError for unknown names."""
+        if name not in SUITE_FILES:
+            raise ValueError(f"unknown suite {name!r}; one of {', '.join(SUITE_FILES)}")
+        csv_name, images = SUITE_FILES[name]
+        return Suite(
+            name=name,
+            csv=self.runs_dir / csv_name,
+            images_dir=self.runs_dir / images,
+            root=self.runs_dir / name,
+        )
+
+    def det_settings(self, suite: "Suite", base: DetEvalSettings | None = None) -> DetEvalSettings:
+        """Detection-eval settings whose runs are the suite's images."""
+        return (base or DetEvalSettings()).model_copy(update={"runs_dir": suite.images_root})
 
 
 class ModelSpec(BaseModel):

@@ -33,7 +33,8 @@ app = typer.Typer(no_args_is_help=True, help=__doc__)
 SuiteName = Annotated[str, typer.Option("--suite", help="submodel_1 | submodel_1_mod_content")]
 RunsDir = Annotated[Path | None, typer.Option(help="Where suites go [data/regress]")]
 HighfiveDir = Annotated[
-    Path | None, typer.Option(help="highfive-models checkout [../highfive-models]")
+    Path | None,
+    typer.Option(help="highfive-models checkout, runs predictions [../highfive-models]"),
 ]
 Alias = Annotated[str | None, typer.Option(help="Entry name [model id[:8] + _tag]")]
 Tag = Annotated[str | None, typer.Option(help="Suffix of the default alias, e.g. with_db")]

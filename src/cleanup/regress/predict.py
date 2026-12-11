@@ -2,7 +2,7 @@
 
 highfive's `run-predictions-highfive-urls` writes `<stem>_<model_id>.json` per frame to the
 entry's predictions dir and keeps the frames in the suite's image dir (`--images-dir`).
-Nothing in highfive's regression CSVs is touched.
+The suite (ground-truth CSV and frames) is read from the runs dir, not from highfive.
 """
 
 import json
@@ -84,11 +84,16 @@ def new_entry(settings: RegressSettings, suite: Suite, alias: str, spec: ModelSp
         old: Manifest = read_manifest(paths)
         if old.status not in ("error", "cancelled") or ingested_any(suite, alias):
             raise ValueError(f"entry {alias!r} exists ({old.status}); pick another alias")
+    if not (settings.highfive_dir / HIGHFIVE_SCRIPT).is_file():
+        raise ValueError(
+            f"no highfive-models checkout at {settings.highfive_dir} (runs the predictions):"
+            " set --highfive-dir or CLEANUP_REGRESS_HIGHFIVE_DIR"
+        )
     frame_urls: list[str] = [t.frame_url for t in load_truth(suite).values()]
     if not frame_urls:
         raise ValueError(
-            f"suite {suite.name} has no frames in {suite.images_dir}: copy its frame dir from"
-            " highfive-models (highfive_models/regression_tests/) there"
+            f"suite {suite.name} has no frames in {suite.images_dir} (or no ground truth in"
+            f" {suite.csv})"
         )
     manifest = Manifest(
         alias=alias,

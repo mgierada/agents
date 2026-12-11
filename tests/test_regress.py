@@ -1,6 +1,3 @@
-"""regress: ground truth, pickup parity rules, entries, ingest with stable objects, suite review
-with a fake judge, report and the HTTP API."""
-
 import io
 import json
 import subprocess
@@ -31,7 +28,7 @@ from cleanup.gallery.server import (
     reg_post,
 )
 from cleanup.regress.api import build_spec, predict_and_ingest, reg_spend, start_entry
-from cleanup.regress.config import SUITE_DATA_DIR, ModelSpec, RegressSettings, Suite
+from cleanup.regress.config import ModelSpec, RegressSettings, Suite
 from cleanup.regress.ingest import ingest_entry
 from cleanup.regress.metrics import suite_report
 from cleanup.regress.pickup import (
@@ -42,6 +39,7 @@ from cleanup.regress.pickup import (
     target_rank,
 )
 from cleanup.regress.predict import (
+    HIGHFIVE_SCRIPT,
     Manifest,
     new_entry,
     predict_command,
@@ -106,10 +104,9 @@ def prediction(model_id: str, stem: str, boxes: list[Any], images: Path) -> dict
 
 @pytest.fixture
 def settings(tmp_path: Path) -> RegressSettings:
-    """A fake highfive checkout with suite submodel_1's CSV, and its frames copied to the runs
-    dir."""
-    data: Path = tmp_path / "highfive" / SUITE_DATA_DIR
-    csv: Path = data / "regression_test_dataset" / "regression_dataset_submodel1.csv"
+    """Suite submodel_1 in the runs dir (ground-truth CSV and frames); highfive_dir only runs
+    predictions, which tests replace with a fake command."""
+    csv: Path = tmp_path / "regress" / "regression_dataset_submodel1.csv"
     csv.parent.mkdir(parents=True)
     rows: list[str] = [f"t,{s},{frame_url(s)},{logo}" for s, logo in TRUTH.items()]
     csv.write_text("task,task_id,frame_url,logo\n" + "\n".join(rows) + "\n")
@@ -119,6 +116,9 @@ def settings(tmp_path: Path) -> RegressSettings:
             tmp_path / "regress" / "submodel_1_images" / f"{stem}.jpg",
             rng.integers(0, 256, (HEIGHT, WIDTH, 3), dtype=np.uint8),
         )
+    script: Path = tmp_path / "highfive" / HIGHFIVE_SCRIPT
+    script.parent.mkdir(parents=True)
+    script.touch()
     presets: Path = tmp_path / "presets.toml"
     presets.write_text('[rf]\nmodel_kind = "rfdetr"\nconfidence_threshold = 0.1\n')
     return RegressSettings(
@@ -600,3 +600,9 @@ def test_predict_needs_the_local_frames(settings: RegressSettings, suite: Suite)
         frame.unlink()
     with pytest.raises(ValueError, match="no frames in"):
         new_entry(settings, suite, "x", ModelSpec(mlflow_model_uri="runs:/x/m"))
+
+
+def test_entry_needs_a_highfive_checkout(settings: RegressSettings, suite: Suite) -> None:
+    missing: RegressSettings = settings.model_copy(update={"highfive_dir": Path("/nonexistent")})
+    with pytest.raises(ValueError, match="no highfive-models checkout"):
+        new_entry(missing, suite, "x", ModelSpec(mlflow_model_uri="runs:/x/m"))

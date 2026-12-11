@@ -56,7 +56,8 @@ def ui(
         Path | None, typer.Option(help="Regression suites [data/regress]")
     ] = None,
     highfive_dir: Annotated[
-        Path | None, typer.Option(help="highfive-models checkout [../highfive-models]")
+        Path | None,
+        typer.Option(help="highfive-models checkout, runs predictions [../highfive-models]"),
     ] = None,
     port: Annotated[int, typer.Option(help="Local port")] = 8765,
 ) -> None:
