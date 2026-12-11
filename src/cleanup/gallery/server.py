@@ -32,19 +32,21 @@ from cleanup.deteval.api import (
     det_upload,
     det_view,
 )
+from cleanup.deteval.build import thumbnail_jpeg
 from cleanup.deteval.config import DetEvalSettings
 from cleanup.gallery import jsonl
 from cleanup.gallery.brand_stats import brand_stats
 from cleanup.gallery.brands import load_catalog
 from cleanup.gallery.config import GallerySettings, RunPaths
 from cleanup.gallery.judge import TILE_LABELS
-from cleanup.gallery.pricing import spend_report
+from cleanup.gallery.pricing import SpendSource, overall_spend, spend_report, sub_dirs
 from cleanup.gallery.progress import Progress, no_progress, scaled
 from cleanup.gallery.refine import refine_gallery, refined_dir
 from cleanup.gallery.resolve import resolve_run
 from cleanup.gallery.review import judge_one
 from cleanup.gallery.run import load_run
 from cleanup.regress.api import (
+    SPEND_KIND,
     build_spec,
     predict_and_ingest,
     reg_config,
@@ -52,6 +54,7 @@ from cleanup.regress.api import (
     reg_frame,
     reg_report,
     reg_spend,
+    reg_spend_sources,
     reg_suite,
     start_entry,
 )
@@ -585,7 +588,7 @@ def reg_get(reg: RegRegistry, path: str, query: dict[str, str]) -> Any:
         progress: Path = suite.review_root / "review_progress.json"
         return json.loads(progress.read_text()) if progress.exists() else {"status": "none"}
     if path == "/api/reg/spend":
-        return reg_spend(suite)
+        return reg_spend(reg.settings, suite)
     raise KeyError(path)
 
 
@@ -638,8 +641,9 @@ def start_reg_predict(reg: RegRegistry, suite: Suite, body: dict[str, Any]) -> d
     return start_job_on(job, f"predict {manifest.alias}", work) | {"alias": manifest.alias}
 
 
-def reg_file(reg: RegRegistry, path: str) -> Path | None:
-    """`/reg/<suite>/thumb|image/<stem>[.jpg]` -> a suite frame or its thumbnail; None if not."""
+def reg_file(reg: RegRegistry, path: str) -> tuple[bytes, str] | None:
+    """`/reg/<suite>/thumb|image/<stem>[.jpg]` -> a suite frame or its thumbnail (made per
+    request) with its content type; None if not a frame of the suite."""
     parts: list[str] = path.removeprefix("/reg/").split("/")
     if (
         len(parts) != 3
@@ -652,8 +656,24 @@ def reg_file(reg: RegRegistry, path: str) -> Path | None:
         suite: Suite = reg.suite(suite_name)
     except ValueError:
         return None
-    thumb_px: int | None = reg.det.thumb_px if kind == "thumb" else None
-    return reg_frame(suite, name.removesuffix(".jpg"), thumb_px)
+    frame: Path | None = reg_frame(suite, name.removesuffix(".jpg"))
+    if frame is None:
+        return None
+    if kind == "thumb":
+        return thumbnail_jpeg(frame, reg.det.thumb_px), "image/jpeg"
+    return frame.read_bytes(), mimetypes.guess_type(frame.name)[0] or "application/octet-stream"
+
+
+def det_thumb_file(det: DetRegistry, path: str) -> bytes | None:
+    """`/det/<run>/thumb.jpg` -> the run's thumbnail (made per request); None when not a run."""
+    parts: list[str] = path.removeprefix("/det/").split("/")
+    if len(parts) != 2 or not SAFE_NAME.match(parts[0]):
+        return None
+    try:
+        settings, run = det.resolve(parts[0])
+        return det_thumb(settings, run)
+    except (ValueError, FileNotFoundError):
+        return None
 
 
 def det_file(det: DetRegistry, path: str) -> Path | None:
@@ -667,8 +687,6 @@ def det_file(det: DetRegistry, path: str) -> Path | None:
     try:
         settings, run = det.resolve(full_run)
         root: Path = settings.run_paths(run).root
-        if not sub and name == "thumb.jpg":
-            return det_thumb(settings, run)
         if sub == ["crops"] and name.startswith("sweep_") and not (root / "crops" / name).exists():
             return det_sweep_crop(settings, run, name)
     except ValueError:
@@ -723,6 +741,8 @@ def make_handler(
                 return self.send_bytes(page(), "text/html; charset=utf-8")
             if url.path == "/api/mode":
                 return self.send_json(ui_mode(registry, det, gallery_note, reg))
+            if url.path == "/api/cost":
+                return self.send_json(api_cost(registry, det, reg))
             if url.path.startswith(("/api/det/", "/det/")):
                 return self.det_get(url.path, query)
             if url.path.startswith("/api/reg/"):
@@ -730,11 +750,10 @@ def make_handler(
                     return self.send_error(HTTPStatus.NOT_FOUND)
                 return self.det_call(lambda: reg_get(reg, url.path, query))
             if url.path.startswith("/reg/"):
-                frame: Path | None = reg_file(reg, url.path) if reg else None
-                if frame is None:
+                served: tuple[bytes, str] | None = reg_file(reg, url.path) if reg else None
+                if served is None:
                     return self.send_error(HTTPStatus.NOT_FOUND)
-                kind: str = mimetypes.guess_type(frame.name)[0] or "application/octet-stream"
-                return self.send_bytes(frame.read_bytes(), kind, cache=True)
+                return self.send_bytes(*served, cache=True)
             if registry is None:
                 return self.send_error(HTTPStatus.NOT_FOUND)
             if url.path == "/api/runs":
@@ -806,6 +825,11 @@ def make_handler(
             """Detection-eval reads: JSON API and run files (image, crops, montages, plots)."""
             if det is None:
                 return self.send_error(HTTPStatus.NOT_FOUND)
+            if path.startswith("/det/") and path.endswith("/thumb.jpg"):
+                thumb: bytes | None = det_thumb_file(det, path)
+                if thumb is None:
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+                return self.send_bytes(thumb, "image/jpeg")
             if path.startswith("/det/"):
                 file: Path | None = det_file(det, path)
                 if file is None:
@@ -1170,6 +1194,37 @@ def run_job(job: Job, work: Callable[[Progress], dict[str, Any]]) -> None:
 def api_job(state: RunState) -> dict[str, Any]:
     """Progress of the run's current or last background job."""
     return state.job.snapshot()
+
+
+GALLERY_KIND = "gallery"
+DETEVAL_KIND = "deteval"
+
+
+def api_cost(
+    registry: RunRegistry | None, det: DetRegistry | None, reg: RegRegistry | None
+) -> dict[str, Any]:
+    """Estimated judge spend of every served app (gallery, deteval, regression), split per app."""
+    served: list[tuple[str, object | None]] = [
+        (GALLERY_KIND, registry),
+        (DETEVAL_KIND, det),
+        (SPEND_KIND, reg),
+    ]
+    kinds: list[str] = [kind for kind, app in served if app is not None]
+    return overall_spend(spend_sources(registry, det, reg), kinds)
+
+
+def spend_sources(
+    registry: RunRegistry | None, det: DetRegistry | None, reg: RegRegistry | None
+) -> list[SpendSource]:
+    """Where the served apps log judge calls: the gallery's runs, every detection-eval run and
+    every regression suite. An app that is not served is left out."""
+    gallery: list[Path] = sub_dirs(registry.settings.audit_root) if registry else []
+    deteval: list[Path] = sub_dirs(det.settings.runs_dir) if det else []
+    return [
+        *(SpendSource(GALLERY_KIND, d.name, d) for d in gallery),
+        *(SpendSource(DETEVAL_KIND, d.name, d) for d in deteval),
+        *(reg_spend_sources(reg.settings) if reg else []),
+    ]
 
 
 def ui_mode(

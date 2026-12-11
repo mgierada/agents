@@ -18,7 +18,9 @@ from cleanup.deteval.config import DetEvalSettings
 
 ALIAS_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 SUITE_DATA_DIR = Path("highfive_models/regression_tests")
-# suite -> (ground-truth CSV under regression_test_dataset/, frame dir name)
+# suite -> (ground-truth CSV under regression_test_dataset/, frame dir name). The CSV is read
+# from the highfive checkout; the frames from a copy of its frame dir in runs_dir (copied once
+# by hand): an image is in the suite while its frame is there, so removing one = deleting it.
 SUITE_FILES: dict[str, tuple[str, str]] = {
     "submodel_1": ("regression_dataset_submodel1.csv", "submodel_1_images"),
     "submodel_1_mod_content": (
@@ -53,7 +55,7 @@ class RegressSettings(BaseSettings):
         return Suite(
             name=name,
             csv=data / "regression_test_dataset" / csv_name,
-            images_dir=data / images,
+            images_dir=self.runs_dir / images,
             root=self.runs_dir / name,
         )
 
@@ -80,11 +82,6 @@ class Suite:
     def entries_root(self) -> Path:
         """One dir per entry."""
         return self.root / "entries"
-
-    @property
-    def thumbs_root(self) -> Path:
-        """Thumbnails of the suite's frames, for the grid before any entry exists."""
-        return self.root / "thumbs"
 
     @property
     def review_root(self) -> Path:

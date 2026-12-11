@@ -1,5 +1,6 @@
 """deteval: schema, grouping, review with a fake judge, metrics, report gates, UI API."""
 
+import io
 import json
 import re
 from pathlib import Path
@@ -42,7 +43,7 @@ from cleanup.deteval.report import Gates, gate_failures, write_report
 from cleanup.deteval.review import DetReviewScope, judge_object, review_run
 from cleanup.deteval.schema import PredictionFile
 from cleanup.gallery import jsonl
-from cleanup.gallery.server import DetRegistry, det_file, det_get, ui_mode
+from cleanup.gallery.server import DetRegistry, det_file, det_get, det_thumb_file, ui_mode
 from tests.conftest import write_image
 
 WIDTH, HEIGHT = 200, 100
@@ -739,17 +740,20 @@ def test_runs_grid_cards_follow_threshold_and_new_verdicts(
     assert after["thumb"] == "/det/r1/thumb.jpg"
 
 
-def test_thumbnail_is_written_on_first_request(
+def test_thumbnail_is_made_per_request_and_not_stored(
     settings: DetEvalSettings, inputs: dict[str, Path]
 ) -> None:
     init(settings, inputs)
-    det = DetRegistry(settings=settings)
+    det = DetRegistry(settings=settings.model_copy(update={"thumb_px": 64}))
+    files_before: set[Path] = set(settings.run_paths("r1").root.rglob("*"))
 
-    thumb: Path | None = det_file(det, "/det/r1/thumb.jpg")
+    thumb: bytes | None = det_thumb_file(det, "/det/r1/thumb.jpg")
 
-    assert thumb is not None and thumb.exists()
-    with Image.open(thumb) as image:
-        assert max(image.size) <= settings.thumb_px
+    assert thumb is not None
+    with Image.open(io.BytesIO(thumb)) as image:
+        assert (image.format, max(image.size)) == ("JPEG", 64)
+    assert set(settings.run_paths("r1").root.rglob("*")) == files_before
+    assert det_thumb_file(det, "/det/nope/thumb.jpg") is None
 
 
 def test_ui_mode_offers_detection_eval_without_a_gallery(settings: DetEvalSettings) -> None:

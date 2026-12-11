@@ -131,11 +131,11 @@ def done_entries(suite: Suite) -> list[str]:
     return [e.alias for e in list_entries(suite) if e.status == "done"]
 
 
-def suite_judges(det: DetEvalSettings) -> list[str]:
+def suite_judges(det: DetEvalSettings, suite: Suite) -> list[str]:
     """Judges with verdicts in any image run, most verdict rows first."""
     counted: Counter[str] = Counter(
         row["judge"]
-        for stem in image_runs(det)
+        for stem in image_runs(det, suite)
         for row in jsonl.read(det.run_paths(stem).judgements)
     )
     return [judge for judge, _ in counted.most_common()]
@@ -159,11 +159,11 @@ def suite_report(
     for name in (reference, target):
         if name is not None and name not in entries:
             raise ValueError(f"no finished entry {name!r}; finished: {', '.join(entries)}")
-    judges: list[str] = suite_judges(det)
+    judges: list[str] = suite_judges(det, suite)
     chosen: str | None = judge or (judges[0] if judges else None)
     truth: dict[str, TruthImage] = load_truth(suite)
     labels: dict[str, dict[str, list[ScoredLabel]]] = {a: entry_labels(suite, a) for a in entries}
-    runs: set[str] = set(image_runs(det))
+    runs: set[str] = set(image_runs(det, suite))
     images: list[ImageRow] = [
         image_row(
             image=image,

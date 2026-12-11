@@ -144,11 +144,6 @@ class DetRunPaths:
         """metrics.json, report.md and plots of the last `report`."""
         return self.root / "report"
 
-    @property
-    def thumb(self) -> Path:
-        """Small copy of the image for the runs grid (made on first request)."""
-        return self.root / "thumb.jpg"
-
     def image_file(self, suffix: str) -> Path:
         """The run's copy of the image."""
         return self.root / f"image{suffix}"

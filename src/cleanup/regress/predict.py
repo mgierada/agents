@@ -85,6 +85,11 @@ def new_entry(settings: RegressSettings, suite: Suite, alias: str, spec: ModelSp
         if old.status not in ("error", "cancelled") or ingested_any(suite, alias):
             raise ValueError(f"entry {alias!r} exists ({old.status}); pick another alias")
     frame_urls: list[str] = [t.frame_url for t in load_truth(suite).values()]
+    if not frame_urls:
+        raise ValueError(
+            f"suite {suite.name} has no frames in {suite.images_dir}: copy its frame dir from"
+            " highfive-models (highfive_models/regression_tests/) there"
+        )
     manifest = Manifest(
         alias=alias,
         suite=suite.name,
@@ -154,7 +159,6 @@ def run_predictions(
     """
     paths: EntryPaths = suite.entry(manifest.alias)
     paths.predictions.mkdir(parents=True, exist_ok=True)
-    suite.images_dir.mkdir(parents=True, exist_ok=True)
     env: dict[str, str] = {k: v for k, v in os.environ.items() if k not in DROPPED_ENV}
     log.info("regress_predict_start", alias=manifest.alias, log=str(paths.log))
     with paths.log.open("wb") as out:

@@ -1,6 +1,7 @@
 """Create a detection-eval run: validate predictions, fetch the image, group boxes into
 objects and cut one crop per object (no model calls)."""
 
+import io
 import json
 import shutil
 import urllib.request
@@ -444,14 +445,16 @@ def ensure_box_crop(loaded: LoadedRun, box: Box, name: str, settings: DetEvalSet
     return target
 
 
-def ensure_thumb(loaded: LoadedRun, max_px: int) -> Path:
-    """The run's thumbnail, written from its image the first time."""
-    target: Path = loaded.paths.thumb
-    if not target.exists():
-        image: Image.Image = open_image(loaded.image).convert("RGB")
-        image.thumbnail((max_px, max_px))
-        image.save(target, quality=85)
-    return target
+THUMB_QUALITY = 85
+
+
+def thumbnail_jpeg(image: Path, max_px: int) -> bytes:
+    """`image` shrunk to fit `max_px` as JPEG bytes, made per request (nothing is cached)."""
+    opened: Image.Image = open_image(image).convert("RGB")
+    opened.thumbnail((max_px, max_px))
+    buffer = io.BytesIO()
+    opened.save(buffer, format="JPEG", quality=THUMB_QUALITY)
+    return buffer.getvalue()
 
 
 def save_predictions(paths: DetRunPaths, predictions: dict[str, Path]) -> None:

@@ -10,13 +10,13 @@ from cleanup.deteval.build import (
     Box,
     LoadedRun,
     ensure_box_crop,
-    ensure_thumb,
     guess_image,
     init_run,
     load_run,
     name_parts,
+    thumbnail_jpeg,
 )
-from cleanup.deteval.config import DetEvalSettings
+from cleanup.deteval.config import DetEvalSettings, DetRunPaths
 from cleanup.deteval.metrics import evaluate, miss_id, sweep_finds, sweep_misses, sweep_rows
 from cleanup.deteval.review import DetReviewScope, judge_object, review_run
 from cleanup.gallery import jsonl
@@ -115,9 +115,14 @@ def run_card(settings: DetEvalSettings, run: str, threshold: float) -> dict[str,
     return _CARD_CACHE[key]
 
 
-def det_thumb(settings: DetEvalSettings, run: str) -> Path:
-    """The run's thumbnail file (written on first request)."""
-    return ensure_thumb(load_run(settings, run), settings.thumb_px)
+def det_thumb(settings: DetEvalSettings, run: str) -> bytes:
+    """The run's image shrunk for the runs grid, made per request.
+
+    Only run.json is read for the image name; FileNotFoundError when the run or image is gone.
+    """
+    paths: DetRunPaths = settings.run_paths(run)
+    image: Path = paths.root / json.loads(paths.run_json.read_text())["image_file"]
+    return thumbnail_jpeg(image, settings.thumb_px)
 
 
 def det_config(settings: DetEvalSettings) -> dict[str, Any]:

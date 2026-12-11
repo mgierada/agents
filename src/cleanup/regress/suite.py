@@ -6,11 +6,12 @@ Ported from highfive-models (`_extract_task_id_and_frame_idx_from_frame_url`,
 
 import re
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlparse
 
 import polars as pl
 
+from cleanup.deteval.build import IMAGE_SUFFIXES
 from cleanup.regress.config import Suite
 
 MULTI_UNDERSCORE = re.compile(r"_{2,}")
@@ -28,18 +29,28 @@ class TruthImage:
 
 
 def load_truth(suite: Suite) -> dict[str, TruthImage]:
-    """Images of the suite in CSV order, by stem.
+    """Images of the suite in CSV order, by stem: rows whose frame is in the suite's image dir.
 
     A frame listed twice (two target logos) gets both; highfive keeps only the last row.
     """
     table: pl.DataFrame = pl.read_csv(suite.csv, columns=["frame_url", "logo"])
+    frames: set[str] = local_frames(suite.images_dir)
     found: dict[str, TruthImage] = {}
     for frame_url, logo in table.iter_rows():
         stem: str = frame_stem(frame_url)
+        if stem not in frames:
+            continue
         known: frozenset[str] = found[stem].targets if stem in found else frozenset()
         label: frozenset[str] = frozenset({format_class_name(logo)}) if logo else frozenset()
         found[stem] = TruthImage(stem=stem, frame_url=frame_url, targets=known | label)
     return found
+
+
+def local_frames(images_dir: Path) -> set[str]:
+    """Stems of the image files in `images_dir` (none when it does not exist)."""
+    if not images_dir.is_dir():
+        return set()
+    return {p.stem for p in images_dir.iterdir() if p.suffix.lower() in IMAGE_SUFFIXES}
 
 
 def frame_stem(frame_url: str) -> str:

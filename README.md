@@ -409,8 +409,11 @@ Runs a model over a highfive-models regression suite and evaluates it two ways: 
 `analyze-regression-test`) and the detection eval's **VLM verdicts** on every box of every
 image. UI: `make ui`, then *Regression*; the same steps run from the CLI.
 
-- **Suite**: `submodel_1` or `submodel_1_mod_content` of the highfive checkout
-  (`--highfive-dir`, default `../highfive-models`): ground-truth CSV and frame dir.
+- **Suite**: `submodel_1` or `submodel_1_mod_content`. Ground truth is the highfive checkout's
+  CSV (`--highfive-dir`, default `../highfive-models`); frames are a one-time copy of its frame
+  dir in the runs dir, e.g. `cp -R ../highfive-models/highfive_models/regression_tests/submodel_1_images data/regress/`.
+  An image is in the suite while its frame is there: to drop one, delete its file (nothing in
+  highfive changes); it leaves the metrics, the review and the next entries' predictions.
 - **Entry**: one model variant over a suite. `predict` runs highfive's
   `run-predictions-highfive-urls` in highfive's own uv env (its credentials: MLflow token,
   `EMBEDDINGS_DB_URL` for `use_db`), output to `data/regress/<suite>/entries/<alias>/`
@@ -425,6 +428,11 @@ image. UI: `make ui`, then *Regression*; the same steps run from the CLI.
   metrics; with `--reference` / `--target`, highfive's per-image status (improved, regressed,
   no_change, no-detection, incorrect). No gates. Score threshold 0 reproduces highfive's pickup.
   Judged recall is relative to every entry's objects, so adding an entry can lower the others'.
+
+- **Cost**: the Regression page has *Runs* and *Cost* subtabs; a suite's cost counts its suite
+  reviews and every single-image judge / sweep. The top-level *Cost* page sums the estimated
+  judge spend of every app the UI serves (gallery cleanup, detection eval, regression tests),
+  per app, per judge and per run.
 
 Model options come from named presets in `regress_presets.toml`, overridden per run:
 

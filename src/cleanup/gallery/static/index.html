@@ -497,6 +497,7 @@
       <a href="#/gallery" id="app-gallery">Gallery cleanup</a>
       <a href="#/det" id="app-det">Detection eval</a>
       <a href="#/reg" id="app-reg">Regression</a>
+      <a href="#/cost" id="app-cost" title="Estimated VLM judge spend of every app">Cost</a>
     </nav>
     <label class="help r-only" title="Regression dataset of highfive-models">suite
       <select id="r-suite"></select></label>
@@ -513,6 +514,8 @@
       <button data-tab="cost" class="g-only">Cost</button>
       <button data-tab="det-runs" class="d-only" title="Every detection-eval run; click one for its detail">Runs</button>
       <button data-tab="det-cost" class="d-only" title="Estimated VLM judge spend of detection-eval runs">Cost</button>
+      <button data-tab="reg" class="r-only" title="Entries, metrics and images of the suite">Runs</button>
+      <button data-tab="reg-cost" class="r-only" title="Estimated VLM judge spend of regression suites">Cost</button>
     </nav>
     <span style="flex:1"></span>
     <label class="help g-only">min judge confidence
@@ -548,6 +551,10 @@
           <h2>Regression tests</h2>
           <p>Run models over a highfive regression suite: target-brand pickup vs ground truth, every image's boxes judged by a VLM.</p>
           <p id="home-reg-note"></p>
+        </a>
+        <a href="#/cost" id="home-cost">
+          <h2>Cost</h2>
+          <p>Estimated VLM judge spend of every app: gallery cleanup, detection eval and regression tests.</p>
         </a>
       </div>
     </main>
@@ -868,6 +875,46 @@
         </div>
         <div class="det-runs" id="r-grid"></div>
         <p><button class="plain hidden" id="r-more">Show more</button></p>
+      </div>
+    </main>
+  </section>
+
+  <section id="tab-reg-cost" class="hidden">
+    <main>
+      <div class="stats-section">
+        <h3>Regression judge cost <span class="help" id="r-cost-suite"></span></h3>
+        <p class="help" id="r-cost-summary"></p>
+        <h4>Recent judge calls (this suite, newest first)</h4>
+        <p class="help">One row per suite review or sweep, and per Run judge / sweep of one image from its view;
+          usd is estimated from its token usage (review_log.jsonl).</p>
+        <table id="r-cost-recent"></table>
+        <details style="margin-top:10px"><summary>Reference prices (USD per 1M tokens)</summary>
+          <p class="help cost-asof"></p>
+          <table id="r-cost-prices"></table>
+        </details>
+      </div>
+    </main>
+  </section>
+
+  <section id="tab-all-cost" class="hidden">
+    <main>
+      <div class="stats-section">
+        <h3>Judge cost of every app</h3>
+        <p class="help">Estimated from the token usage every VLM call logs (review_log.jsonl): gallery runs of the
+          gallery this UI serves, detection-eval runs, regression suites (suite reviews and single images).</p>
+        <div class="tiles" id="c-tiles"></div>
+        <p class="help" id="c-unpriced"></p>
+        <h4>Per app and judge</h4>
+        <table id="c-judges"></table>
+        <h4>Costliest runs <span class="help" id="c-runs-n"></span></h4>
+        <p class="help">A regression suite counts as one run. Click a row to open it.</p>
+        <table id="c-runs"></table>
+        <h4>Recent judge calls (every app, newest first)</h4>
+        <table id="c-recent"></table>
+        <details style="margin-top:10px"><summary>Reference prices (USD per 1M tokens)</summary>
+          <p class="help cost-asof"></p>
+          <table id="c-prices"></table>
+        </details>
       </div>
     </main>
   </section>
@@ -1309,6 +1356,43 @@
       D$("d-cost-asof").textContent = `Snapshot from ${s.prices_as_of}, standard tier, prompts under 100K tokens. ` +
         "Cache write is the 5-minute rate. ollama: free. Prices drift: check AWS / Anthropic pricing before relying on totals.";
       detTable(D$("d-cost-prices"), s.prices, ["judge", "input", "output", "cache_read", "cache_write", "source"]);
+    }
+
+    const COST_ASOF = (s) => `Snapshot from ${s.prices_as_of}, standard tier, prompts under 100K tokens. ` +
+      "Cache write is the 5-minute rate. ollama: free. Prices drift: check AWS / Anthropic pricing before relying on totals.";
+    const PRICE_COLS = ["judge", "input", "output", "cache_read", "cache_write", "source"];
+    const COST_COLS = ["ts", "status", "judge", "units", "units_done", "crops", "requests", "input_tokens", "cache_read", "cache_write", "output_tokens", "usd", "usd_per_request"];
+    const KIND_LABEL = {gallery: "gallery cleanup", deteval: "detection eval", regression: "regression tests"};
+    const withUsd = (rows) => rows.map((r) => ({...r, usd: dUsd(r.usd), ...(r.usd_per_request !== undefined ? {usd_per_request: dUsd(r.usd_per_request, 5)} : {})}));
+
+    // A regression suite's spend: its suite reviews and the judge / sweep of single images.
+    async function loadRegSpend() {
+      const s = await regApi("/api/reg/spend");
+      D$("r-cost-suite").textContent = `suite ${REG.suite}`;
+      D$("r-cost-summary").textContent = `This suite ≈ ${dUsd(s.run_usd)} · all suites ≈ ${dUsd(s.all_usd)}` +
+        (s.unpriced_judges.length ? ` · not priced (excluded): ${s.unpriced_judges.join(", ")}` : "");
+      detTable(D$("r-cost-recent"), withUsd(s.recent), COST_COLS);
+      document.querySelectorAll("#tab-reg-cost .cost-asof").forEach((el) => el.textContent = COST_ASOF(s));
+      detTable(D$("r-cost-prices"), s.prices, PRICE_COLS);
+    }
+
+    // Every served app's spend, split per app.
+    async function loadAllSpend() {
+      const s = await (await fetch("/api/cost")).json();
+      D$("c-tiles").innerHTML = [{kind: "total", usd: s.total_usd, calls: s.kinds.reduce((n, k) => n + k.calls, 0)}, ...s.kinds]
+        .map((k) => `<div class="tile"><div class="k">${dEsc(KIND_LABEL[k.kind] || k.kind)}</div><div class="v">≈ ${dUsd(k.usd)}</div>` +
+          `<div class="s help">${k.calls} call${k.calls === 1 ? "" : "s"}${k.requests !== undefined ? ` · ${k.requests} requests` : ""}</div></div>`).join("");
+      D$("c-unpriced").textContent = s.unpriced_judges.length ? `Not priced (excluded from totals): ${s.unpriced_judges.join(", ")}` : "";
+      const label = (rows) => rows.map((r) => ({...r, kind: KIND_LABEL[r.kind] || r.kind}));
+      detTable(D$("c-judges"), withUsd(label(s.by_judge)), ["kind", "judge", "calls", "requests", "input_tokens", "cache_read", "cache_write", "output_tokens", "usd", "last"]);
+      D$("c-runs-n").textContent = s.n_runs > s.runs.length ? `(top ${s.runs.length} of ${s.n_runs})` : "";
+      const runHash = (r) => r.kind === "gallery" ? `?run=${encodeURIComponent(r.run)}#/gallery`
+        : r.kind === "deteval" ? `#/det/run/${encodeURIComponent(r.run)}` : `#/reg/${encodeURIComponent(r.run)}`;
+      const runs = s.runs.map((r) => ({...r, href: runHash(r)}));
+      detTable(D$("c-runs"), withUsd(label(runs)), ["kind", "run", "calls", "requests", "usd", "last"], (r) => {location.href = r.href;});
+      detTable(D$("c-recent"), withUsd(label(s.recent)), ["ts", "kind", "run", ...COST_COLS.slice(1)]);
+      document.querySelectorAll("#tab-all-cost .cost-asof").forEach((el) => el.textContent = COST_ASOF(s));
+      detTable(D$("c-prices"), s.prices, PRICE_COLS);
     }
 
     function renderSummary() {
@@ -2115,22 +2199,28 @@
 
     // Every view and its URL hash; showTab keeps the hash in step (replaceState: no re-route).
     const TAB_HASH = {home: "#/", crops: "#/gallery", brands: "#/gallery/brands", log: "#/gallery/log", cost: "#/gallery/cost",
-      "det-runs": "#/det", "det-cost": "#/det/cost"};
-    const TAB_APP = {home: "home", crops: "gallery", brands: "gallery", log: "gallery", cost: "gallery", "det-runs": "det", det: "det", "det-cost": "det", reg: "reg"};
+      "det-runs": "#/det", "det-cost": "#/det/cost", "all-cost": "#/cost"};
+    const TAB_APP = {home: "home", crops: "gallery", brands: "gallery", log: "gallery", cost: "gallery", "det-runs": "det", det: "det", "det-cost": "det",
+      reg: "reg", "reg-cost": "reg", "all-cost": "cost"};
+    const tabHash = (name) => name === "det" ? `#/det/run/${encodeURIComponent(DET.run || "")}`
+      : name === "reg" ? `#/reg/${encodeURIComponent(REG.suite || "")}`
+      : name === "reg-cost" ? `#/reg/${encodeURIComponent(REG.suite || "")}/cost` : TAB_HASH[name];
 
     async function showTab(name) {
       const app = TAB_APP[name];
-      for (const a of ["home", "gallery", "det", "reg"]) document.body.classList.toggle(`app-${a}`, a === app);
-      $("app-gallery").classList.toggle("on", app === "gallery"); $("app-det").classList.toggle("on", app === "det");
-      $("app-reg").classList.toggle("on", app === "reg");
-      document.title = {home: "Cleanup", gallery: "Gallery cleanup", det: "Detection eval", reg: "Regression"}[app];
+      for (const a of ["home", "gallery", "det", "reg", "cost"]) {
+        document.body.classList.toggle(`app-${a}`, a === app);
+        $(`app-${a}`)?.classList.toggle("on", a === app);
+      }
+      document.title = {home: "Cleanup", gallery: "Gallery cleanup", det: "Detection eval", reg: "Regression", cost: "Cost"}[app];
       // The run detail belongs to the Runs tab.
       document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === (name === "det" ? "det-runs" : name)));
       for (const t of Object.keys(TAB_APP)) $(`tab-${t}`).classList.toggle("hidden", t !== name);
-      const hash = name === "det" ? `#/det/run/${encodeURIComponent(DET.run || "")}`
-        : name === "reg" ? `#/reg/${encodeURIComponent(REG.suite || "")}` : TAB_HASH[name];
+      const hash = tabHash(name);
       if (location.hash !== hash) history.replaceState(null, "", hash);
       if (name === "det-cost") loadDetSpend().catch((err) => alert(err.message));
+      if (name === "reg-cost") loadRegSpend().catch((err) => alert(err.message));
+      if (name === "all-cost") loadAllSpend().catch((err) => alert(err.message));
       if (name === "cost") {
         const s = await loadSpend();
         $("cost-summary").textContent = `This run ≈ ${usd(s.run_usd)} · all runs of this gallery ≈ ${usd(s.all_usd)}` +
@@ -2280,7 +2370,7 @@
     for (const id of ["bs-sort", "bs-order", "bs-top", "bs-min"]) $(id).onchange = loadBrandStats;
     $("bs-more").onclick = () => loadMoreBrands().catch((err) => alert(err.message));
 
-    document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {location.hash = TAB_HASH[b.dataset.tab];});
+    document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {location.hash = tabHash(b.dataset.tab);});
     $("prev").onclick = () => {if (offset > 0) {offset = Math.max(0, offset - LIMIT); loadItems();} };
     $("next").onclick = () => {if (offset + LIMIT < total) {offset += LIMIT; loadItems();} };
     $("run-picker").onchange = (e) => {
@@ -2401,7 +2491,11 @@
         REG.config = await regApi("/api/reg/config", {suite: null});
         D$("r-suite").innerHTML = REG.config.suites.map((x) =>
           `<option value="${dEsc(x.name)}" ${x.available ? "" : "disabled"}>${dEsc(x.name)}${x.available ? "" : " (no CSV)"}</option>`).join("");
-        D$("r-suite").onchange = () => {location.hash = `#/reg/${encodeURIComponent(D$("r-suite").value)}`;};
+        // Stay on the subtab shown (Runs or Cost) for the other suite.
+        D$("r-suite").onchange = () => {
+          const cost = !$("tab-reg-cost").classList.contains("hidden");
+          location.hash = `#/reg/${encodeURIComponent(D$("r-suite").value)}${cost ? "/cost" : ""}`;
+        };
         setRegThreshold(REG.config.default_threshold);
         D$("r-thr").oninput = () => {setRegThreshold(D$("r-thr").value); scheduleReport();};
         D$("r-thr-n").onchange = () => {setRegThreshold(D$("r-thr-n").value); scheduleReport();};
@@ -2734,8 +2828,12 @@
           await initGallery();
         } else if (app === "reg" && MODE.regress?.available) {
           await initReg();
-          await openSuite(rest[0] || REG.suite || REG.config.suites.find((x) => x.available)?.name);
-          showTab("reg");
+          const suite = rest[0] || REG.suite || REG.config.suites.find((x) => x.available)?.name;
+          // The Cost subtab needs no suite report: switching to it from Runs does not reload one.
+          if (rest[1] === "cost" && suite === REG.suite) showTab("reg-cost");
+          else {await openSuite(suite); showTab(rest[1] === "cost" ? "reg-cost" : "reg");}
+        } else if (app === "cost") {
+          showTab("all-cost");
         } else if (app === "det") {
           await initDet();
           if (rest[0] === "cost") showTab("det-cost");

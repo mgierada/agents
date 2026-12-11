@@ -1,6 +1,7 @@
 """regress: ground truth, pickup parity rules, entries, ingest with stable objects, suite review
 with a fake judge, report and the HTTP API."""
 
+import io
 import json
 import subprocess
 import sys
@@ -20,8 +21,16 @@ from cleanup.deteval.build import load_run
 from cleanup.deteval.config import DetEvalSettings
 from cleanup.deteval.metrics import evaluate
 from cleanup.gallery import jsonl
-from cleanup.gallery.server import DetRegistry, RegRegistry, det_get, reg_file, reg_get, reg_post
-from cleanup.regress.api import build_spec, predict_and_ingest, start_entry
+from cleanup.gallery.server import (
+    DetRegistry,
+    RegRegistry,
+    api_cost,
+    det_get,
+    reg_file,
+    reg_get,
+    reg_post,
+)
+from cleanup.regress.api import build_spec, predict_and_ingest, reg_spend, start_entry
 from cleanup.regress.config import SUITE_DATA_DIR, ModelSpec, RegressSettings, Suite
 from cleanup.regress.ingest import ingest_entry
 from cleanup.regress.metrics import suite_report
@@ -41,7 +50,7 @@ from cleanup.regress.predict import (
     stop,
     write_manifest,
 )
-from cleanup.regress.review import SuiteScope, review_suite
+from cleanup.regress.review import SuiteScope, image_runs, review_suite
 from cleanup.regress.suite import format_class_name, frame_stem, load_truth
 from tests.conftest import write_image
 from tests.test_deteval import fake_build_chain
@@ -97,7 +106,8 @@ def prediction(model_id: str, stem: str, boxes: list[Any], images: Path) -> dict
 
 @pytest.fixture
 def settings(tmp_path: Path) -> RegressSettings:
-    """A fake highfive checkout with suite submodel_1 (CSV + frames) and an empty runs dir."""
+    """A fake highfive checkout with suite submodel_1's CSV, and its frames copied to the runs
+    dir."""
     data: Path = tmp_path / "highfive" / SUITE_DATA_DIR
     csv: Path = data / "regression_test_dataset" / "regression_dataset_submodel1.csv"
     csv.parent.mkdir(parents=True)
@@ -106,7 +116,7 @@ def settings(tmp_path: Path) -> RegressSettings:
     rng = np.random.default_rng(0)
     for stem in TRUTH:
         write_image(
-            data / "submodel_1_images" / f"{stem}.jpg",
+            tmp_path / "regress" / "submodel_1_images" / f"{stem}.jpg",
             rng.integers(0, 256, (HEIGHT, WIDTH, 3), dtype=np.uint8),
         )
     presets: Path = tmp_path / "presets.toml"
@@ -512,12 +522,81 @@ def test_suite_without_entries_lists_images_that_have_no_run(settings: RegressSe
 
 def test_frames_are_previewed_before_any_entry(settings: RegressSettings, suite: Suite) -> None:
     reg = RegRegistry(settings=settings, det=DetEvalSettings(thumb_px=64))
+    files_before: set[Path] = set(settings.runs_dir.rglob("*"))
     thumb = reg_file(reg, "/reg/submodel_1/thumb/aaa111.jpg")
-    assert thumb == suite.thumbs_root / "aaa111.jpg"
-    assert max(Image.open(thumb).size) == 64
-    assert reg_file(reg, "/reg/submodel_1/image/ccc333_0.jpg") == suite.images_dir / "ccc333_0.jpg"
-    (suite.images_dir / "bbb222.jpg").unlink()  # not downloaded yet
+    assert thumb is not None and thumb[1] == "image/jpeg"
+    assert max(Image.open(io.BytesIO(thumb[0])).size) == 64
+    assert set(settings.runs_dir.rglob("*")) == files_before  # made per request, not stored
+    frame: Path = suite.images_dir / "ccc333_0.jpg"
+    assert reg_file(reg, "/reg/submodel_1/image/ccc333_0.jpg") == (frame.read_bytes(), "image/jpeg")
+    (suite.images_dir / "bbb222.jpg").unlink()  # removed from the suite
     assert reg_file(reg, "/reg/submodel_1/thumb/bbb222.jpg") is None
     assert reg_file(reg, "/reg/submodel_1/image/notinsuite.jpg") is None
     assert reg_file(reg, "/reg/other/image/aaa111.jpg") is None
     assert reg_file(reg, "/reg/submodel_1/../image/aaa111.jpg") is None
+
+
+def log_call(folder: Path, ts: str, input_tokens: int) -> None:
+    """One priced judge call (claude haiku, $0.10 per 1M input tokens) in `folder`'s log."""
+    folder.mkdir(parents=True, exist_ok=True)
+    usage: dict[str, int] = {"requests": 1, "input_tokens": input_tokens, "output_tokens": 0}
+    row: dict[str, Any] = {"ts": ts, "judge": "claude:claude-haiku-5-5", "usage": usage}
+    jsonl.append(folder / "review_log.jsonl", [row])
+
+
+def test_suite_spend_counts_suite_reviews_and_single_images(
+    settings: RegressSettings, suite: Suite
+) -> None:
+    log_call(suite.review_root, "2026-12-01T10:00:00+00:00", 1_000_000)
+    log_call(suite.images_root / "aaa111", "2026-12-01T11:00:00+00:00", 2_000_000)
+    other: Suite = settings.suite("submodel_1_mod_content")
+    log_call(other.review_root, "2026-12-01T12:00:00+00:00", 4_000_000)
+
+    spend: dict[str, Any] = reg_spend(settings, suite)
+
+    assert spend["run_usd"] == pytest.approx(0.30)
+    assert spend["all_usd"] == pytest.approx(0.70)
+    assert [r["ts"] for r in spend["recent"]] == [
+        "2026-12-01T11:00:00+00:00",
+        "2026-12-01T10:00:00+00:00",
+    ]
+
+
+def test_overall_cost_covers_served_apps(
+    settings: RegressSettings, suite: Suite, tmp_path: Path
+) -> None:
+    det = DetRegistry(settings=DetEvalSettings(runs_dir=tmp_path / "det"))
+    log_call(tmp_path / "det" / "run1", "2026-12-01T09:00:00+00:00", 1_000_000)
+    log_call(suite.images_root / "aaa111", "2026-12-01T11:00:00+00:00", 2_000_000)
+    reg = RegRegistry(settings=settings, det=det.settings)
+
+    cost: dict[str, Any] = api_cost(None, det, reg)
+
+    assert [k["kind"] for k in cost["kinds"]] == ["deteval", "regression"]  # no gallery served
+    assert cost["total_usd"] == pytest.approx(0.30)
+    assert {(r["kind"], r["run"]) for r in cost["runs"]} == {
+        ("deteval", "run1"),
+        ("regression", "submodel_1"),
+    }
+
+
+def test_deleting_a_frame_removes_the_image_from_the_suite(
+    settings: RegressSettings, suite: Suite, det: DetEvalSettings, two_entries: Any
+) -> None:
+    """The local frame dir is the suite: no CSV edit, no change in highfive-models."""
+    (suite.images_dir / "bbb222.jpg").unlink()
+
+    assert list(load_truth(suite)) == ["aaa111", "ccc333_0"]
+    assert image_runs(det, suite) == ["aaa111", "ccc333_0"]  # its image run is left out
+    report = suite_report(det, suite, threshold=0.25)
+    assert [r.stem for r in report.images] == ["aaa111", "ccc333_0"]
+    assert report.pickup[0].n_images == 2
+    urls: list[str] = [t.frame_url for t in load_truth(suite).values()]
+    assert urls == [frame_url("aaa111"), frame_url("ccc333_0")]  # not predicted any more
+
+
+def test_predict_needs_the_local_frames(settings: RegressSettings, suite: Suite) -> None:
+    for frame in suite.images_dir.iterdir():
+        frame.unlink()
+    with pytest.raises(ValueError, match="no frames in"):
+        new_entry(settings, suite, "x", ModelSpec(mlflow_model_uri="runs:/x/m"))

@@ -33,6 +33,7 @@ from cleanup.gallery import jsonl
 from cleanup.gallery.review import ProgressTracker, run_parallel, stop_signals_raise_interrupt
 from cleanup.llm import build_chain
 from cleanup.regress.config import ReviewPaths, Suite
+from cleanup.regress.suite import local_frames
 
 log = structlog.get_logger()
 
@@ -71,18 +72,22 @@ class SweepUnit:
     crop_ids: tuple[str, ...]
 
 
-def image_runs(det: DetEvalSettings) -> list[str]:
-    """Stems of the suite's image runs, sorted."""
+def image_runs(det: DetEvalSettings, suite: Suite) -> list[str]:
+    """Stems of the suite's image runs, sorted. A run whose frame was deleted from the suite's
+    image dir is left out: the image is no longer in the suite."""
     if not det.runs_dir.exists():
         return []
-    return sorted(p.parent.name for p in det.runs_dir.glob("*/run.json"))
+    frames: set[str] = local_frames(suite.images_dir)
+    return sorted(p.parent.name for p in det.runs_dir.glob("*/run.json") if p.parent.name in frames)
 
 
-def plan(det: DetEvalSettings, scope: SuiteScope) -> tuple[list[ObjectUnit], list[SweepUnit]]:
+def plan(
+    det: DetEvalSettings, suite: Suite, scope: SuiteScope
+) -> tuple[list[ObjectUnit], list[SweepUnit]]:
     """Sheets of pending objects (across images) and images to sweep, for `det.judge`."""
     pending: list[PendingObject] = []
     sweeps: list[SweepUnit] = []
-    for stem in image_runs(det):
+    for stem in image_runs(det, suite):
         loaded: LoadedRun = load_run(det, stem)
         if scope.objects:
             rows = pending_objects(loaded, det.judge, scope.rejudge).select(
@@ -108,7 +113,7 @@ def plan(det: DetEvalSettings, scope: SuiteScope) -> tuple[list[ObjectUnit], lis
 def review_suite(det: DetEvalSettings, suite: Suite, scope: SuiteScope) -> dict[str, int]:
     """Judge the suite's pending objects, then sweep; returns the token usage."""
     paths = ReviewPaths(root=suite.review_root)
-    units, sweeps = plan(det, scope)
+    units, sweeps = plan(det, suite, scope)
     if not units and not sweeps:
         log.info("nothing_to_review", suite=suite.name, judge=det.judge)
         return {}

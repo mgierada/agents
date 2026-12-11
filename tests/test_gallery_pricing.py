@@ -4,7 +4,13 @@ from typing import Any
 
 import pytest
 
-from cleanup.gallery.pricing import backfill_spend, estimate_usd, spend_report
+from cleanup.gallery.pricing import (
+    SpendSource,
+    backfill_spend,
+    estimate_usd,
+    overall_spend,
+    spend_report,
+)
 
 USAGE: dict[str, int] = {
     "requests": 2,
@@ -110,3 +116,39 @@ def test_backfill_leaves_a_running_review_alone(tmp_path: Path) -> None:
     entries: list[dict[str, Any]] = backfill_spend(run)
 
     assert [e["units"] for e in entries] == [3]
+
+
+HAIKU = "claude:claude-haiku-5-5"
+
+
+def test_overall_spend_splits_per_kind_judge_and_run(tmp_path: Path) -> None:
+    write_log(tmp_path / "g", "r1", [entry("2026-11-13T10:00:00+00:00", HAIKU, 1_000_000)])
+    write_log(
+        tmp_path / "d",
+        "x",
+        [
+            entry("2026-11-13T11:00:00+00:00", HAIKU, 2_000_000),
+            entry("2026-11-13T12:00:00+00:00", "openai:mystery", 5),
+        ],
+    )
+    sources: list[SpendSource] = [
+        SpendSource("gallery", "r1", tmp_path / "g" / "r1"),
+        SpendSource("deteval", "x", tmp_path / "d" / "x"),
+        SpendSource("gallery", "missing", tmp_path / "nope"),  # no log yet: no calls
+    ]
+
+    report: dict[str, Any] = overall_spend(sources, ["gallery", "deteval", "regression"])
+
+    assert report["total_usd"] == pytest.approx(0.30)
+    kinds = {k["kind"]: k for k in report["kinds"]}
+    assert list(kinds) == ["gallery", "deteval", "regression"]
+    assert kinds["gallery"]["usd"] == pytest.approx(0.10)
+    assert (kinds["deteval"]["calls"], kinds["deteval"]["usd"]) == (2, pytest.approx(0.20))
+    assert (kinds["regression"]["calls"], kinds["regression"]["usd"]) == (0, 0)
+    judges = {(j["kind"], j["judge"]): j for j in report["by_judge"]}
+    assert judges[("deteval", HAIKU)]["input_tokens"] == 2_000_000
+    assert judges[("deteval", "openai:mystery")]["usd"] == 0  # unpriced: listed, not summed
+    assert report["unpriced_judges"] == ["openai:mystery"]
+    assert [(r["kind"], r["run"]) for r in report["runs"]] == [("deteval", "x"), ("gallery", "r1")]
+    assert report["runs"][0]["last"] == "2026-11-13T12:00:00+00:00"
+    assert [r["kind"] for r in report["recent"]] == ["deteval", "deteval", "gallery"]

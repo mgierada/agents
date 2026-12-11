@@ -8,12 +8,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from PIL import Image
 from pydantic import ValidationError
 
-from cleanup.checks.image import open_image
 from cleanup.deteval.config import DetEvalSettings
-from cleanup.gallery.pricing import spend_report
+from cleanup.gallery.pricing import SpendSource, run_spend, spend_rows, sub_dirs
 from cleanup.regress.config import SUITE_FILES, ModelSpec, RegressSettings, Suite, load_presets
 from cleanup.regress.ingest import Progress, image_path, ingest_entry
 from cleanup.regress.metrics import SuiteReport, list_entries, suite_judges, suite_report
@@ -28,7 +26,7 @@ from cleanup.regress.predict import (
 from cleanup.regress.review import SuiteScope, review_suite
 from cleanup.regress.suite import load_truth
 
-REVIEW_DIR_NAME = "review"
+SPEND_KIND = "regression"
 
 
 def build_spec(settings: RegressSettings, preset: str | None, values: dict[str, Any]) -> ModelSpec:
@@ -94,7 +92,7 @@ def reg_suite(det: DetEvalSettings, suite: Suite) -> dict[str, Any]:
         "suite": suite.name,
         "n_images": len(load_truth(suite)),
         "entries": [e.model_dump() for e in list_entries(suite)],
-        "judges_used": suite_judges(det),
+        "judges_used": suite_judges(det, suite),
     }
 
 
@@ -126,30 +124,28 @@ def reg_report(
     return report.model_dump(mode="json")
 
 
-def reg_frame(suite: Suite, stem: str, thumb_px: int | None = None) -> Path | None:
-    """A suite frame (`thumb_px`: its cached thumbnail); None when the frame is not on disk.
-
-    Only stems of the suite's ground truth are served.
-    """
+def reg_frame(suite: Suite, stem: str) -> Path | None:
+    """A frame of the suite (in its local image dir); None for any other name."""
     if stem not in load_truth(suite):
         return None
     try:
-        frame: Path = image_path(suite, stem, None)
+        return image_path(suite, stem, None)
     except FileNotFoundError:
         return None
-    if thumb_px is None:
-        return frame
-    target: Path = suite.thumbs_root / f"{stem}.jpg"
-    if not target.exists():
-        image: Image.Image = open_image(frame).convert("RGB")
-        image.thumbnail((thumb_px, thumb_px))
-        target.parent.mkdir(parents=True, exist_ok=True)
-        image.save(target, quality=85)
-    return target
 
 
-def reg_spend(suite: Suite) -> dict[str, Any]:
-    """Estimated judge spend of the suite's reviews."""
-    if not suite.root.exists():
-        return {"run_usd": 0.0, "all_usd": 0.0, "unpriced_judges": [], "recent": []}
-    return spend_report(suite.root, REVIEW_DIR_NAME)
+def reg_spend(settings: RegressSettings, suite: Suite) -> dict[str, Any]:
+    """Estimated judge spend of the suite ("run_usd") and of every suite ("all_usd"), the
+    suite's newest calls, and prices."""
+    return run_spend(spend_rows(reg_spend_sources(settings)), suite.name)
+
+
+def reg_spend_sources(settings: RegressSettings) -> list[SpendSource]:
+    """Where every suite's judge calls are logged: the suite review, and each image run (judge
+    and sweep of one image from its detection-eval view). All are counted under the suite."""
+    suites: list[Suite] = [settings.suite(name) for name in SUITE_FILES]
+    return [
+        SpendSource(SPEND_KIND, suite.name, path)
+        for suite in suites
+        for path in [suite.review_root, *sub_dirs(suite.images_root)]
+    ]

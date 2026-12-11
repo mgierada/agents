@@ -51,14 +51,41 @@ PRICES: dict[str, Price] = {
 }
 
 
+@dataclass(frozen=True)
+class SpendSource:
+    """A folder holding review_log.jsonl, counted under an app `kind` and a `run` label."""
+
+    kind: str
+    run: str
+    path: Path
+
+
+def sub_dirs(root: Path) -> list[Path]:
+    """The folders directly under `root` (none when it does not exist)."""
+    return sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+
+
+def spend_rows(sources: list[SpendSource]) -> list[dict[str, Any]]:
+    """Every review call of `sources`, priced, labelled with kind and run, oldest first."""
+    rows: list[dict[str, Any]] = [
+        priced(entry=entry, run=source.run) | {"kind": source.kind}
+        for source in sources
+        for entry in [
+            *jsonl.read(path=source.path / "review_log.jsonl"),
+            *unlogged_review(source.path),
+        ]
+    ]
+    return sorted(rows, key=lambda r: r["ts"])
+
+
 def spend_report(audit_root: Path, run: str, recent: int = 10) -> dict[str, Any]:
     """Spend of `run` and of all runs under `audit_root`, the newest review calls, and prices."""
-    rows: list[dict[str, Any]] = [
-        priced(entry=entry, run=run_dir.name)
-        for run_dir in sorted(p for p in audit_root.iterdir() if p.is_dir())
-        for entry in [*jsonl.read(path=run_dir / "review_log.jsonl"), *unlogged_review(run_dir)]
-    ]
-    rows.sort(key=lambda r: r["ts"])
+    sources: list[SpendSource] = [SpendSource("", d.name, d) for d in sub_dirs(audit_root)]
+    return run_spend(spend_rows(sources), run, recent)
+
+
+def run_spend(rows: list[dict[str, Any]], run: str, recent: int = 10) -> dict[str, Any]:
+    """Spend of `run` among `rows` and of all rows, the run's newest calls, and prices."""
     mine: list[dict[str, Any]] = [r for r in rows if r["run"] == run]
     return {
         "run_usd": total(mine),
@@ -237,3 +264,48 @@ def estimated_usage(judge: str, crops_per_call: list[int]) -> dict[str, int]:
         "cache_read_input_tokens": cached,
         "cache_creation_input_tokens": 0,
     }
+
+
+TOP_RUNS = 20
+
+
+def overall_spend(sources: list[SpendSource], kinds: list[str], recent: int = 20) -> dict[str, Any]:
+    """Spend of every source: total, per kind (each of `kinds`, also without calls), per kind
+    and judge, the costliest runs, the newest calls, and prices."""
+    rows: list[dict[str, Any]] = spend_rows(sources)
+    runs: list[dict[str, Any]] = sorted(
+        grouped(rows, ("kind", "run")), key=lambda r: r["usd"], reverse=True
+    )
+    return {
+        "total_usd": total(rows),
+        "kinds": [{"kind": k} | summed([r for r in rows if r["kind"] == k]) for k in kinds],
+        "by_judge": grouped(rows, ("kind", "judge")),
+        "runs": runs[:TOP_RUNS],
+        "n_runs": len(runs),
+        "unpriced_judges": sorted({r["judge"] for r in rows if r["usd"] is None}),
+        "recent": list(reversed(rows[-recent:])),
+        "prices": price_table(),
+        "prices_as_of": PRICES_AS_OF,
+    }
+
+
+SUMMED: tuple[str, ...] = (
+    "requests", "input_tokens", "cache_read", "cache_write", "output_tokens"
+)  # fmt: skip
+
+
+def grouped(rows: list[dict[str, Any]], keys: tuple[str, ...]) -> list[dict[str, Any]]:
+    """`rows` summed per distinct `keys` values, in first-seen order."""
+    groups: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    for row in rows:
+        groups.setdefault(tuple(row[k] for k in keys), []).append(row)
+    return [dict(zip(keys, key, strict=True)) | summed(members) for key, members in groups.items()]
+
+
+def summed(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Calls, tokens, usd (priced rows only) and the newest call's ts of `rows`."""
+    return (
+        {"calls": len(rows), "usd": total(rows)}
+        | {field: sum(r[field] for r in rows) for field in SUMMED}
+        | {"last": max((r["ts"] for r in rows), default=None)}
+    )
