@@ -380,6 +380,19 @@
        (app-det). Each app's header controls and tabs carry g-only / d-only. */
     body:not(.app-gallery) .g-only { display: none !important; }
     body:not(.app-det) .d-only { display: none !important; }
+    body:not(.app-reg) .r-only { display: none !important; }
+    /* Regression */
+    .reg-run .tgt { font-size: 12px; }
+    .reg-run .elab { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: 1px 8px; font-size: 12px; }
+    .reg-run .elab .lbls { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, monospace; }
+    .reg-hit { color: var(--st-tp); font-weight: 600; } .reg-miss { color: var(--st-fn); font-weight: 600; }
+    .rs { border-radius: 10px; padding: 0 7px; font-size: 11px; border: 1px solid var(--line); cursor: pointer; background: var(--panel); }
+    .rs.on { outline: 2px solid var(--text); }
+    .rs-improved { border-color: var(--st-tp); } .rs-regressed { border-color: var(--st-fn); } .rs-incorrect { border-color: var(--st-fp); }
+    #r-log-text { max-height: 60vh; overflow: auto; font-size: 11px; background: var(--bg); padding: 8px; white-space: pre-wrap; }
+    .r-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 6px 14px; }
+    .r-form label { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+    .det-nav a { margin-left: 8px; }
     .home-link { color: inherit; text-decoration: none; }
     .apps { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
     .apps a { padding: 3px 10px; color: var(--muted); text-decoration: none; }
@@ -483,7 +496,11 @@
     <nav class="apps" id="apps">
       <a href="#/gallery" id="app-gallery">Gallery cleanup</a>
       <a href="#/det" id="app-det">Detection eval</a>
+      <a href="#/reg" id="app-reg">Regression</a>
     </nav>
+    <label class="help r-only" title="Regression dataset of highfive-models">suite
+      <select id="r-suite"></select></label>
+    <span class="stats r-only" id="r-spend" title="Estimated judge spend of this suite's reviews"></span>
     <label class="help g-only" title="Runs of this gallery (agent_audit/); each browser tab can show a different one">run
       <select id="run-picker"><option>loading…</option></select></label>
     <span class="stats g-only" id="stats"></span>
@@ -526,6 +543,11 @@
           <h2>Detection evaluation</h2>
           <p>Compare detectors on one image: boxes judged by a VLM, detection and identification TP / FP / FN / TN.</p>
           <p id="home-det-note"></p>
+        </a>
+        <a href="#/reg" id="home-reg">
+          <h2>Regression tests</h2>
+          <p>Run models over a highfive regression suite: target-brand pickup vs ground truth, every image's boxes judged by a VLM.</p>
+          <p id="home-reg-note"></p>
         </a>
       </div>
     </main>
@@ -701,8 +723,9 @@
       <div class="grp">
         <span class="grp-h">View</span>
         <div class="ctrls">
-        <a href="#/det" title="All runs">← runs</a>
+        <a href="#/det" title="All runs" id="d-back">← runs</a>
         <span class="det-mid" id="d-run-name" style="max-width:280px"></span>
+        <span class="det-nav help" id="d-nav"></span>
         <label title="Verdicts used as ground truth; default: the judge with the most verdicts">judge <select id="d-judge"></select></label>
         <label title="A box counts as predicted when its score is at least this">score ≥
           <input type="range" id="d-thr" min="0" max="1" step="0.01" value="0.25">
@@ -788,6 +811,67 @@
       </div>
     </main>
   </section>
+  <section id="tab-reg" class="hidden">
+    <div class="bar det-bar">
+      <div class="grp">
+        <span class="grp-h">View</span>
+        <div class="ctrls">
+          <label title="Verdicts used as ground truth for the judged metrics; default: the judge with most verdicts over the suite">judge <select id="r-judge"></select></label>
+          <label title="A box counts when its score is at least this. 0 reproduces highfive's pickup numbers (every label the model emitted)">score ≥
+            <input type="range" id="r-thr" min="0" max="1" step="0.01" value="0.25">
+            <input type="number" id="r-thr-n" min="0" max="1" step="0.01" value="0.25" style="width:64px"></label>
+          <label title="Image status compares the target entry with this one, as highfive's analyze-regression-test">reference <select id="r-ref"></select></label>
+          <label>target <select id="r-tgt"></select></label>
+        </div>
+      </div>
+      <div class="grp">
+        <span class="grp-h">Judge</span>
+        <div class="ctrls">
+          <label title="VLM used by Run judge / Sweep">VLM <select id="r-vlm"></select>
+            <input id="r-vlm-other" class="hidden" placeholder="provider:model"></label>
+          <label title="Judge again what this VLM already judged (newest verdict wins)"><input type="checkbox" id="r-rejudge"> re-judge</label>
+          <button class="act" id="r-review" title="Judge every object of every image this VLM has not judged yet (crops of many images per call)">Run judge (all images)</button>
+          <button class="act" id="r-sweep" title="One whole-image pass per image not yet swept by this VLM: logos outside every box count as FN for every entry until rejected">Sweep all images</button>
+          <span class="help" id="r-progress"></span>
+        </div>
+      </div>
+    </div>
+    <div id="r-job" class="bar help hidden"><b id="r-job-kind"></b><progress id="r-job-bar" max="100" value="0"></progress>
+      <span id="r-job-text"></span> <button class="plain hidden" id="r-cancel">Cancel prediction</button></div>
+    <main>
+      <div class="stats-section">
+        <h3>Entries <button class="plain" id="r-new">New entry…</button></h3>
+        <p class="help">One entry = one model variant run over the suite by highfive-models. Its boxes join every image's objects;
+          verdicts of earlier entries are kept, so only new objects need judging.</p>
+        <table id="r-entries"></table>
+      </div>
+      <div class="stats-section">
+        <h3>Metrics per entry</h3>
+        <div class="tiles" id="r-tiles"></div>
+        <p class="help">Pickup: the image's target brand(s) among the entry's labels ≥ t (generic 'logo' dropped); top = target ranked first.
+          Judged: detection-eval counts summed over every image. Recall is relative to the objects any entry boxed plus sweep finds,
+          so adding an entry can lower the others' recall.</p>
+        <table id="r-metrics"></table>
+      </div>
+      <div class="stats-section">
+        <h3>Images <span class="help" id="r-count"></span></h3>
+        <div class="det-filter" id="r-status"></div>
+        <div class="stats-controls">
+          <label>search <input id="r-q" type="search" placeholder="image, target or label" size="24"></label>
+          <label title="Images whose target this entry did not pick up">target missed by <select id="r-missed"></select></label>
+          <label>judged <select id="r-judged">
+            <option value="">all</option><option value="none">not judged</option><option value="partial">partly</option><option value="done">fully</option>
+          </select></label>
+          <label>sort <select id="r-sort">
+            <option value="csv">dataset order</option><option value="objects">objects ↓</option><option value="unjudged">unjudged ↓</option><option value="fn">judged FN ↓ (target)</option>
+          </select></label>
+        </div>
+        <div class="det-runs" id="r-grid"></div>
+        <p><button class="plain hidden" id="r-more">Show more</button></p>
+      </div>
+    </main>
+  </section>
+
   <section id="tab-det-cost" class="hidden">
     <main>
       <div class="stats-section">
@@ -820,10 +904,45 @@
     <p><button class="act" id="d-f-create">Create</button> <button class="plain" type="button" onclick="D$('d-dlg').close()">Cancel</button></p>
   </dialog>
 
+  <dialog id="r-dlg">
+    <h3 style="margin-top:0">New regression entry <span class="help" id="r-f-suite"></span></h3>
+    <p class="help">Runs highfive-models' <code>run-predictions-highfive-urls</code> over every frame of the suite (in the highfive checkout,
+      with its own uv env and credentials: MLflow token, EMBEDDINGS_DB_URL for <code>use_db</code>), then adds the boxes to the image runs.
+      A preset fills the form; anything you change wins.</p>
+    <div class="r-form">
+      <label>preset <select id="r-f-preset"></select></label>
+      <label>alias <input id="r-f-alias" placeholder="model id[:8] + _tag"></label>
+      <label>tag <input id="r-f-tag" placeholder="e.g. with_db"></label>
+    </div>
+    <p><label style="display:flex;gap:8px">mlflow_model_uri <input id="r-f-uri" style="flex:1" placeholder="runs:/<id>/hf_yolov8_model or mlflow-artifacts:/…/checkpoint_best_total.pth"></label></p>
+    <div class="r-form" id="r-f-spec"></div>
+    <p class="err" id="r-f-err"></p>
+    <p><button class="act" id="r-f-start">Start</button> <button class="plain" type="button" onclick="D$('r-dlg').close()">Cancel</button></p>
+  </dialog>
+
+  <dialog id="r-log">
+    <h3 style="margin-top:0" id="r-log-title"></h3>
+    <p class="help" id="r-log-meta"></p>
+    <pre id="r-log-text"></pre>
+    <p><button class="plain" id="r-log-refresh">Refresh</button> <button class="plain" onclick="D$('r-log').close()">Close</button></p>
+  </dialog>
+
   <dialog id="dlg">
     <div id="dlg-body"></div>
     <p><button class="plain" onclick="dlg.close()">Close</button></p>
   </dialog>
+  <script>
+    // View-only popups close on a click outside them (the backdrop) as well as on Esc (native).
+    // Form dialogs keep Esc only, so a stray click does not lose what was typed.
+    for (const id of ["dlg", "r-log"]) {
+      const dialog = document.getElementById(id);
+      dialog.addEventListener("click", (e) => {
+        const r = dialog.getBoundingClientRect();
+        const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+        if (e.target === dialog && !inside) dialog.close();
+      });
+    }
+  </script>
   <datalist id="targets"></datalist>
   <datalist id="judges"></datalist>
 
@@ -1091,6 +1210,21 @@
       else await loadDetView(true);
     }
 
+    // A suite image (rg.<suite>.<stem>) links back to its suite, with prev / next over the
+    // images the regression grid showed last.
+    function regBackLink(run) {
+      const suite = run.startsWith("rg.") ? run.split(".")[1] : null;
+      D$("d-back").href = suite ? `#/reg/${encodeURIComponent(suite)}` : "#/det";
+      D$("d-back").textContent = suite ? `← ${suite}` : "← runs";
+      if (suite && typeof REG !== "undefined" && REG.config) setThreshold(regThreshold());  // same t as the suite view
+      const order = (typeof REG !== "undefined" && REG.order) || [], i = order.indexOf(run);
+      D$("d-nav").innerHTML = suite && i >= 0
+        ? `${i + 1}/${order.length}` +
+          (i > 0 ? `<a href="#/det/run/${encodeURIComponent(order[i - 1])}">‹ prev</a>` : "") +
+          (i + 1 < order.length ? `<a href="#/det/run/${encodeURIComponent(order[i + 1])}">next ›</a>` : "")
+        : "";
+    }
+
     // VLM dropdown: configured judges (+ ones used in the run), "other…" for any spec.
     // Keeps the current choice when it is still offered.
     function fillVlm(judges, defaultJudge) {
@@ -1131,6 +1265,7 @@
 
     async function selectDetRun(run) {
       DET.run = run; DET.sel = null; DET.spend = null; DET.filter = null;
+      regBackLink(run);
       D$("d-run-name").textContent = run; D$("d-run-name").title = run;
       const m = DET.meta = await detApi("/api/det/meta");
       fillJudgeSelect(m);
@@ -1981,17 +2116,19 @@
     // Every view and its URL hash; showTab keeps the hash in step (replaceState: no re-route).
     const TAB_HASH = {home: "#/", crops: "#/gallery", brands: "#/gallery/brands", log: "#/gallery/log", cost: "#/gallery/cost",
       "det-runs": "#/det", "det-cost": "#/det/cost"};
-    const TAB_APP = {home: "home", crops: "gallery", brands: "gallery", log: "gallery", cost: "gallery", "det-runs": "det", det: "det", "det-cost": "det"};
+    const TAB_APP = {home: "home", crops: "gallery", brands: "gallery", log: "gallery", cost: "gallery", "det-runs": "det", det: "det", "det-cost": "det", reg: "reg"};
 
     async function showTab(name) {
       const app = TAB_APP[name];
-      for (const a of ["home", "gallery", "det"]) document.body.classList.toggle(`app-${a}`, a === app);
+      for (const a of ["home", "gallery", "det", "reg"]) document.body.classList.toggle(`app-${a}`, a === app);
       $("app-gallery").classList.toggle("on", app === "gallery"); $("app-det").classList.toggle("on", app === "det");
-      document.title = {home: "Cleanup", gallery: "Gallery cleanup", det: "Detection eval"}[app];
+      $("app-reg").classList.toggle("on", app === "reg");
+      document.title = {home: "Cleanup", gallery: "Gallery cleanup", det: "Detection eval", reg: "Regression"}[app];
       // The run detail belongs to the Runs tab.
       document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === (name === "det" ? "det-runs" : name)));
       for (const t of Object.keys(TAB_APP)) $(`tab-${t}`).classList.toggle("hidden", t !== name);
-      const hash = name === "det" ? `#/det/run/${encodeURIComponent(DET.run || "")}` : TAB_HASH[name];
+      const hash = name === "det" ? `#/det/run/${encodeURIComponent(DET.run || "")}`
+        : name === "reg" ? `#/reg/${encodeURIComponent(REG.suite || "")}` : TAB_HASH[name];
       if (location.hash !== hash) history.replaceState(null, "", hash);
       if (name === "det-cost") loadDetSpend().catch((err) => alert(err.message));
       if (name === "cost") {
@@ -2233,6 +2370,343 @@
     // #/ start page · #/gallery[/brands|log|cost] · #/det (runs) · #/det/run/<run> · #/det/cost
     let MODE = null, galleryReady = null;
 
+    // ---- Regression (cleanup regress) -----------------------------------------------------
+    // A suite's entries (model variants run by highfive-models), pickup + judged metrics and its
+    // images. An image opens in the detection-eval view as run rg.<suite>.<stem>.
+    const REG = {suite: null, config: null, info: null, report: null, order: [], shown: 0, statusFilter: null,
+      timer: null, poll: null, ready: null, logAlias: null, wasRunning: false, reportAt: 0};
+    const REG_PAGE = 120;
+    const REG_REPORT_EVERY_MS = 10000;  // report reload while a review runs
+    const REG_STATUS_HINTS = {improved: "target picked up by the target entry, not by the reference",
+      regressed: "target picked up by the reference, not by the target entry", incorrect: "neither picks up the target",
+      no_change: "both pick it up (or the target names nothing)", "no-detection": "the target entry has no labels"};
+    // Model spec fields of the New entry form: [key, type] (list = choices).
+    const SPEC_FIELDS = [
+      ["model_kind", ["yolov8", "rfdetr"]], ["confidence_threshold", "number"], ["brand_agnostic", "bool"],
+      ["num_classes", "int"], ["identify_logos", "bool"], ["use_db", "bool"], ["gallery_dir", "text"],
+      ["knn_k", "int"], ["min_vote_share", "number"], ["min_similarity", "number"],
+      ["gallery_min_side_px", "int"], ["gallery_exclude_suspects", "bool"], ["rank_by", ["detector", "detector_x_vote"]],
+    ];
+    const regRun = (stem) => `rg.${REG.suite}.${stem}`;
+    const regThreshold = () => Number(D$("r-thr").value);
+    const regUsd = (x) => x == null ? "unpriced" : `$${x.toFixed(x < 1 ? 4 : 2)}`;
+
+    async function regApi(path, params = {}, body = null) {
+      return detApi(path, {det_run: null, suite: REG.suite, ...params}, body);
+    }
+
+    // Once per page.
+    function initReg() {
+      REG.ready ||= (async () => {
+        REG.config = await regApi("/api/reg/config", {suite: null});
+        D$("r-suite").innerHTML = REG.config.suites.map((x) =>
+          `<option value="${dEsc(x.name)}" ${x.available ? "" : "disabled"}>${dEsc(x.name)}${x.available ? "" : " (no CSV)"}</option>`).join("");
+        D$("r-suite").onchange = () => {location.hash = `#/reg/${encodeURIComponent(D$("r-suite").value)}`;};
+        setRegThreshold(REG.config.default_threshold);
+        D$("r-thr").oninput = () => {setRegThreshold(D$("r-thr").value); scheduleReport();};
+        D$("r-thr-n").onchange = () => {setRegThreshold(D$("r-thr-n").value); scheduleReport();};
+        for (const id of ["r-judge", "r-ref", "r-tgt"]) D$(id).onchange = scheduleReport;
+        for (const id of ["r-q", "r-missed", "r-judged", "r-sort"]) D$(id).oninput = () => renderRegImages(true);
+        D$("r-more").onclick = () => renderRegImages(false);
+        D$("r-review").onclick = () => startRegReview({objects: true});
+        D$("r-sweep").onclick = () => startRegReview({objects: false, sweep: true});
+        D$("r-cancel").onclick = cancelPredict;
+        D$("r-new").onclick = openNewEntry;
+        D$("r-f-preset").onchange = fillEntryForm;
+        D$("r-f-start").onclick = startEntry;
+        D$("r-vlm").onchange = () => D$("r-vlm-other").classList.toggle("hidden", D$("r-vlm").value !== OTHER_JUDGE);
+        D$("r-log-refresh").onclick = () => showEntryLog(REG.logAlias);
+      })();
+      return REG.ready;
+    }
+
+    function setRegThreshold(value) {
+      const t = Math.min(1, Math.max(0, Number(value) || 0));
+      D$("r-thr").value = t; D$("r-thr-n").value = t;
+    }
+
+    // Options of a select, keeping the current value when still offered, else `fallback`.
+    function fillOptions(el, values, empty, fallback = "") {
+      const keep = el.value;
+      el.innerHTML = (empty != null ? `<option value="">${dEsc(empty)}</option>` : "") +
+        values.map((v) => `<option value="${dEsc(v)}">${dEsc(v)}</option>`).join("");
+      el.value = values.includes(keep) ? keep : fallback;
+    }
+
+    async function openSuite(name) {
+      if (!name) throw new Error("No regression suite available: check --highfive-dir.");
+      if (REG.suite !== name) {REG.statusFilter = null; REG.report = null;}
+      REG.suite = name; D$("r-suite").value = name;
+      await loadSuite();
+      await loadReport();
+      watchRegJob();
+    }
+
+    async function loadSuite() {
+      REG.info = await regApi("/api/reg/suite");
+      const done = REG.info.entries.filter((e) => e.status === "done").map((e) => e.alias);
+      fillOptions(D$("r-ref"), done, "—", done.length > 1 ? done[0] : "");
+      fillOptions(D$("r-tgt"), done, "—", done.length > 1 ? done[done.length - 1] : "");
+      fillOptions(D$("r-missed"), done, "any entry / off");
+      fillOptions(D$("r-judge"), REG.info.judges_used, "judge with most verdicts");
+      const vlms = [...new Set([...REG.config.judges, ...REG.info.judges_used])], keep = D$("r-vlm").value;
+      D$("r-vlm").innerHTML = vlms.map((j) => `<option value="${dEsc(j)}">${dEsc(j)}${j === REG.config.default_judge ? " (default)" : ""}</option>`).join("") +
+        `<option value="${OTHER_JUDGE}">other…</option>`;
+      D$("r-vlm").value = keep && [...D$("r-vlm").options].some((o) => o.value === keep) ? keep : REG.config.default_judge;
+      renderEntries();
+      regApi("/api/reg/spend").then((s) => {D$("r-spend").textContent = `judge spend ≈ ${regUsd(s.run_usd)}`;}).catch(() => {});
+    }
+
+    function renderEntries() {
+      const rows = REG.info.entries.map((e) => ({
+        ...e, kind: e.spec.model_kind, conf: e.spec.confidence_threshold, uri: e.spec.mlflow_model_uri,
+        id: e.spec.identify_logos ? `${e.spec.use_db ? "db" : "npy"} · ${e.spec.rank_by}` : "–",
+        created: (e.created_at || "").replace("T", " ").slice(0, 16),
+      }));
+      detTable(D$("r-entries"), rows, [
+        "alias",
+        {key: "status", label: "status", html: (r) => dEsc(r.status) + (r.status === "predicting" ? ` <span class="help">${r.n_predicted}/${r.n_images}</span>` : "") +
+          (r.error ? ` <span class="err" title="${dEsc(r.error)}">!</span>` : "")},
+        {key: "model_id", label: "model id", html: (r) => `<span title="${dEsc(r.model_id)}">${dEsc((r.model_id || "").slice(0, 8))}</span>`},
+        "kind", "conf", {key: "id", label: "identification"},
+        {key: "uri", label: "mlflow uri", html: (r) => `<span class="det-mid" style="max-width:360px;display:inline-block" title="${dEsc(r.uri)}">${dEsc(r.uri)}</span>`},
+        "created",
+      ], (row) => showEntryLog(row.alias));
+    }
+
+    function scheduleReport() {
+      clearTimeout(REG.timer);
+      REG.timer = setTimeout(() => loadReport().catch((e) => alert(e.message)), 150);
+    }
+
+    async function loadReport() {
+      const suite = REG.suite;
+      const report = await regApi("/api/reg/report", {threshold: regThreshold(), judge: D$("r-judge").value,
+        reference: D$("r-ref").value, target: D$("r-tgt").value});
+      if (suite !== REG.suite) return;
+      REG.report = report; REG.reportAt = Date.now();
+      renderRegMetrics(); renderRegStatus(); renderRegImages(true);
+    }
+
+    function renderRegMetrics() {
+      const r = REG.report;
+      const tile = (k, v, sub = "") => `<div class="tile"><div class="k">${dEsc(k)}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`;
+      D$("r-tiles").innerHTML =
+        tile("images", r.n_images, `${r.entries.length} finished entr${r.entries.length === 1 ? "y" : "ies"}`) +
+        tile("objects judged", `${r.n_judged}/${r.n_objects}`, `judge: ${dEsc(r.judge || "none yet")}`) +
+        tile("images swept", `${r.n_swept}/${r.n_images}`, `${r.n_sweep_missed} missed logos · ${r.n_sweep_pending} to review`);
+      const rows = r.entries.map((entry, i) => ({entry, ...prefixed(r.pickup[i], "p_"), ...prefixed(r.judged[i], "j_")}));
+      const pct = (k) => ({key: k, label: k, html: (row) => dPct(row[k])});
+      detTable(D$("r-metrics"), rows, [
+        "entry",
+        {...pct("p_recall"), label: "pickup recall"}, {...pct("p_top_recall"), label: "top recall"},
+        {key: "p_mean_rank", label: "mean rank"}, {key: "p_labels_per_image", label: "labels/img"},
+        {...pct("j_precision"), label: "det P"}, {...pct("j_recall"), label: "det R (rel.)"}, {...pct("j_f1"), label: "F1"},
+        {key: "j_tp", label: "TP"}, {key: "j_fp", label: "FP"}, {key: "j_fn", label: "FN"},
+        {...pct("j_id_precision"), label: "ID P"}, {...pct("j_id_recall"), label: "ID R"}, {...pct("j_e2e_recall"), label: "e2e R"},
+        {key: "j_unjudged", label: "unjudged"},
+      ]);
+    }
+
+    const prefixed = (obj, prefix) => Object.fromEntries(Object.entries(obj || {}).map(([k, v]) => [prefix + k, v]));
+
+    function renderRegStatus() {
+      const counts = REG.report.status_counts || {};
+      if (!Object.keys(counts).length) {
+        D$("r-status").innerHTML = `<span class="help">Pick a reference and a target entry to classify images (improved / regressed / …).</span>`;
+        REG.statusFilter = null;
+        return;
+      }
+      D$("r-status").innerHTML = `<span class="rs ${REG.statusFilter ? "" : "on"}" data-s="">all</span> ` +
+        Object.entries(counts).map(([s, n]) =>
+          `<span class="rs rs-${dEsc(s)} ${REG.statusFilter === s ? "on" : ""}" data-s="${dEsc(s)}" title="${dEsc(REG_STATUS_HINTS[s] || s)}">${dEsc(s)} ${n}</span>`).join(" ");
+      D$("r-status").querySelectorAll(".rs").forEach((el) => el.onclick = () => {
+        REG.statusFilter = el.dataset.s || null; renderRegStatus(); renderRegImages(true);
+      });
+    }
+
+    function judgedOf(im) {
+      const j = im.judged;
+      if (!j || (j.n_objects && !j.n_judged)) return "none";
+      return j.n_judged < j.n_objects ? "partial" : "done";
+    }
+
+    function renderRegImages(reset) {
+      const r = REG.report;
+      if (!r) return;
+      const q = D$("r-q").value.trim().toLowerCase(), missed = D$("r-missed").value;
+      const judged = D$("r-judged").value, sort = D$("r-sort").value, target = r.target || r.entries[r.entries.length - 1];
+      const rows = r.images.filter((im) =>
+        (!REG.statusFilter || im.status === REG.statusFilter) && (!missed || im.ranks[missed] == null) &&
+        (!judged || judgedOf(im) === judged) &&
+        (!q || [im.stem, ...im.targets, ...Object.values(im.labels).flat()].some((x) => x.toLowerCase().includes(q))));
+      const key = {
+        objects: (im) => im.judged?.n_objects ?? 0,
+        unjudged: (im) => (im.judged?.n_objects ?? 0) - (im.judged?.n_judged ?? 0),
+        fn: (im) => im.judged?.counts[target]?.fn ?? 0,
+      }[sort];
+      if (key) rows.sort((a, b) => key(b) - key(a));
+      REG.order = rows.filter((im) => im.judged).map((im) => regRun(im.stem));
+      REG.shown = Math.min(rows.length, (reset ? 0 : REG.shown) + REG_PAGE);
+      D$("r-count").textContent = `${rows.length} of ${r.images.length} · labels at score ≥ ${r.threshold.toFixed(2)}`;
+      D$("r-grid").innerHTML = rows.slice(0, REG.shown).map((im) => regCard(im, r)).join("") ||
+        `<p class="help">${r.entries.length ? "No image matches the filters." : "No finished entry yet: start one with New entry…"}</p>`;
+      D$("r-grid").querySelectorAll("[data-frame]").forEach((el) => el.onclick = () => showFrame(el.dataset.frame));
+      D$("r-more").classList.toggle("hidden", REG.shown >= rows.length);
+      D$("r-more").textContent = `Show more (${rows.length - REG.shown} left)`;
+    }
+
+    const regFrameUrl = (stem, kind) => `/reg/${encodeURIComponent(REG.suite)}/${kind}/${encodeURIComponent(stem)}.jpg`;
+
+    // A frame of the suite full size (images no entry was added to yet).
+    function showFrame(stem) {
+      const im = REG.report.images.find((x) => x.stem === stem);
+      D$("dlg-body").innerHTML = `<h3>${dEsc(stem)}</h3><p>target: <b>${dEsc(im?.targets.join(", ") || "–")}</b> ·
+        <span class="help">no entry added yet: boxes and verdicts appear after the first entry</span></p>
+        <img src="${regFrameUrl(stem, "image")}" alt="${dEsc(stem)}" style="display:block;max-width:100%;max-height:75vh;margin:auto">`;
+      D$("dlg").showModal();
+    }
+
+    function regCard(im, r) {
+      const j = im.judged, st = judgedOf(im), run = regRun(im.stem);
+      const badge = j ? {none: "not judged", partial: `${j.n_judged}/${j.n_objects} judged`, done: "judged"}[st] : "no entries";
+      const lines = r.entries.map((a) => {
+        const rank = im.ranks[a], labels = im.labels[a] || [];
+        const mark = rank ? `<span class="reg-hit" title="target picked up, rank ${rank}">✓${rank}</span>`
+          : `<span class="reg-miss" title="target not picked up">✗</span>`;
+        return `<span class="det-mid" title="${dEsc(a)}">${mark} ${dEsc(a)}</span>` +
+          `<span class="lbls" title="${dEsc(labels.join(", "))}">${dEsc(labels.slice(0, 4).join(", ")) || "–"}</span>`;
+      }).join("");
+      // An image has a detection-eval run only once an entry was added to it; before that the
+      // card previews the frame and a click shows it full size.
+      const open = j ? `<a class="det-run reg-run" href="#/det/run/${encodeURIComponent(run)}" title="Open ${dEsc(im.stem)}">`
+        : `<div class="det-run reg-run" data-frame="${dEsc(im.stem)}" style="cursor:zoom-in" title="No entry added to this image yet: click to view the frame">`;
+      const thumb = j ? `/det/${encodeURIComponent(run)}/thumb.jpg` : regFrameUrl(im.stem, "thumb");
+      return open +
+        `<div class="thumb"><img loading="lazy" src="${thumb}" alt="${dEsc(im.stem)}" onerror="this.parentElement.textContent='frame not downloaded yet'"></div>` +
+        `<div class="name">${dEsc(im.stem)}</div>` +
+        `<div class="meta">${im.status ? `<span class="rs rs-${dEsc(im.status)}" title="${dEsc(REG_STATUS_HINTS[im.status])}">${dEsc(im.status)}</span>` : ""}` +
+        `<span class="det-badge ${st}">${badge}</span>` +
+        (j?.n_sweep_pending ? `<span class="det-badge partial">${j.n_sweep_pending} sweep to review</span>` : "") +
+        `${j ? `${j.n_objects} objects` : ""}</div>` +
+        `<div class="tgt">target: <b>${dEsc(im.targets.join(", ") || "–")}</b></div>` +
+        `<div class="elab">${lines}</div>${j ? "</a>" : "</div>"}`;
+    }
+
+    // Polls the suite's job (predict + ingest, review, sweep) and review progress while running.
+    async function watchRegJob() {
+      clearTimeout(REG.poll);
+      const suite = REG.suite;
+      const [job, prog] = await Promise.all([regApi("/api/reg/job"), regApi("/api/reg/progress")]);
+      if (suite !== REG.suite) return;
+      const running = job.status === "running", reviewing = prog.status === "running";
+      const predicting = running && job.kind.startsWith("predict") && job.stage === "predicting";
+      if (predicting) REG.info = await regApi("/api/reg/suite");
+      const entry = predicting ? REG.info.entries.find((e) => e.status === "predicting") : null;
+      const percent = entry ? Math.round(100 * entry.n_predicted / entry.n_images) : job.percent;
+      D$("r-job").classList.toggle("hidden", job.status === "idle");
+      D$("r-job-kind").textContent = job.kind;
+      D$("r-job-bar").value = percent;
+      D$("r-job-text").textContent = job.status === "error" ? `error: ${job.error}`
+        : running ? (entry ? `predicting ${entry.n_predicted}/${entry.n_images} frames` : job.stage) : `${job.status} ${job.finished || ""}`;
+      D$("r-cancel").classList.toggle("hidden", !predicting);
+      D$("r-progress").textContent = prog.status === "none" ? "" :
+        `${reviewing ? "judging" : `last review ${prog.status}`}: ${prog.done_units}/${prog.total_units} calls · ` +
+        `${prog.done_crops}/${prog.total_crops} crops${prog.errors ? ` · ${prog.errors} errors` : ""} (${prog.judge})`;
+      for (const id of ["r-review", "r-sweep", "r-new"]) D$(id).disabled = running;
+      if (predicting) renderEntries();
+      if (running || reviewing) {
+        REG.wasRunning = true;
+        if (reviewing && Date.now() - REG.reportAt > REG_REPORT_EVERY_MS) loadReport().catch(() => {});
+        REG.poll = setTimeout(() => watchRegJob().catch(() => {}), 2000);
+      } else if (REG.wasRunning) {
+        REG.wasRunning = false;
+        await loadSuite(); await loadReport();
+      }
+    }
+
+    const regVlm = () => D$("r-vlm").value === OTHER_JUDGE ? D$("r-vlm-other").value.trim() : D$("r-vlm").value;
+
+    async function startRegReview(extra) {
+      const judge = regVlm();
+      if (!judge) {alert("Pick a VLM."); return;}
+      const what = extra.objects ? "every unjudged object of every image" : "every image not yet swept";
+      if (!confirm(`Judge ${what} of ${REG.suite} with ${judge}${D$("r-rejudge").checked ? " (re-judge: everything again)" : ""}?\nPaid judges bill per call.`)) return;
+      try {
+        await regApi("/api/reg/review", {}, {judge, rejudge: D$("r-rejudge").checked, ...extra});
+        REG.wasRunning = true;
+        await watchRegJob();
+      } catch (err) {alert(err.message);}
+    }
+
+    async function cancelPredict() {
+      if (!confirm("Stop the running prediction? The entry is marked cancelled; start it again under the same alias.")) return;
+      try {await regApi("/api/reg/cancel", {}, {});} catch (err) {alert(err.message);}
+    }
+
+    function openNewEntry() {
+      D$("r-f-suite").textContent = REG.suite;
+      D$("r-f-preset").innerHTML = `<option value="">(no preset)</option>` +
+        Object.keys(REG.config.presets).map((p) => `<option value="${dEsc(p)}">${dEsc(p)}</option>`).join("");
+      D$("r-f-err").textContent = "";
+      fillEntryForm();
+      D$("r-dlg").showModal();
+    }
+
+    // The spec fields from the defaults overlaid with the chosen preset.
+    function fillEntryForm() {
+      const values = {...REG.config.spec_defaults, ...(REG.config.presets[D$("r-f-preset").value] || {})};
+      D$("r-f-spec").innerHTML = SPEC_FIELDS.map(([k, type]) => {
+        const v = values[k], id = `r-s-${k}`;
+        const input = Array.isArray(type)
+          ? `<select id="${id}">${type.map((o) => `<option ${o === v ? "selected" : ""}>${dEsc(o)}</option>`).join("")}</select>`
+          : type === "bool" ? `<input type="checkbox" id="${id}" ${v ? "checked" : ""}>`
+          : `<input id="${id}" ${type === "text" ? 'size="28"' : 'type="number" step="any" style="width:90px"'} value="${dEsc(v ?? "")}">`;
+        return `<label>${dEsc(k)} ${input}</label>`;
+      }).join("");
+    }
+
+    function entrySpec() {
+      return Object.fromEntries(SPEC_FIELDS.map(([k, type]) => {
+        const el = D$(`r-s-${k}`);
+        if (type === "bool") return [k, el.checked];
+        const raw = el.value.trim();
+        if (Array.isArray(type) || type === "text") return [k, raw || null];
+        return [k, raw === "" ? null : Number(raw)];
+      }));
+    }
+
+    async function startEntry() {
+      const uri = D$("r-f-uri").value.trim();
+      if (!uri) {D$("r-f-err").textContent = "mlflow_model_uri is required"; return;}
+      D$("r-f-start").disabled = true; D$("r-f-err").textContent = "";
+      try {
+        const res = await regApi("/api/reg/predict", {}, {alias: D$("r-f-alias").value, tag: D$("r-f-tag").value,
+          spec: {mlflow_model_uri: uri, ...entrySpec()}});
+        D$("r-dlg").close();
+        REG.wasRunning = true;
+        await loadSuite();
+        await watchRegJob();
+        showEntryLog(res.alias);
+      } catch (err) {
+        D$("r-f-err").textContent = err.message;
+      } finally {D$("r-f-start").disabled = false;}
+    }
+
+    async function showEntryLog(alias) {
+      if (!alias) return;
+      REG.logAlias = alias;
+      const res = await regApi("/api/reg/entry_log", {alias});
+      const m = res.manifest;
+      D$("r-log-title").textContent = `${alias} · ${m.status}`;
+      D$("r-log-meta").textContent = `${m.spec.mlflow_model_uri} · created ${m.created_at}` +
+        (m.finished_at ? ` · finished ${m.finished_at}` : "") + (m.error ? ` · ${m.error}` : "");
+      D$("r-log-text").textContent = res.log || "(no output yet)";
+      if (!D$("r-log").open) D$("r-log").showModal();
+      D$("r-log-text").scrollTop = D$("r-log-text").scrollHeight;
+    }
+
+
     function initGallery() {
       galleryReady ||= (async () => {
         initLayout(); loadRuns(); await loadMeta(); markRun(); poll(); setInterval(poll, 1000 * (meta.refresh_seconds || 10));
@@ -2247,6 +2721,9 @@
       $("app-gallery").classList.toggle("off", !g.available);
       $("home-gallery-note").textContent = g.available ? `${g.name} · run ${g.run} · ${g.note}` : `Not available: ${g.note.replace(/^not available: /, "")}`;
       $("home-det-note").textContent = `${d.runs} run${d.runs === 1 ? "" : "s"} in ${d.runs_dir}`;
+      const r = MODE.regress || {};
+      $("home-reg").classList.toggle("off", !r.available); $("app-reg").classList.toggle("off", !r.available);
+      $("home-reg-note").textContent = r.available ? `suites in ${r.runs_dir} · highfive at ${r.highfive_dir}` : "Not available";
     }
 
     async function route() {
@@ -2255,6 +2732,10 @@
         if (app === "gallery" && MODE.gallery.available) {
           showTab({brands: "brands", log: "log", cost: "cost"}[rest[0]] || "crops");
           await initGallery();
+        } else if (app === "reg" && MODE.regress?.available) {
+          await initReg();
+          await openSuite(rest[0] || REG.suite || REG.config.suites.find((x) => x.available)?.name);
+          showTab("reg");
         } else if (app === "det") {
           await initDet();
           if (rest[0] === "cost") showTab("det-cost");

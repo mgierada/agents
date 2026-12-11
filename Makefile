@@ -24,11 +24,15 @@ GARGS = --gallery-dir $(GALLERY) --target-list $(TARGETS)
 DRUN ?= det
 DJUDGE ?= claude:claude-haiku-5-5
 THRESHOLD ?= 0.25
+# regression: SUITE, PRESET (regress_presets.toml), URI, TAG; REF / TGT entry aliases
+SUITE ?= submodel_1
+RJUDGE ?= claude:claude-haiku-5-5
 DPREDS = $(foreach p,$(PREDS),--pred $(p))
 
 .DEFAULT_GOAL := help
 .PHONY: help install run dry-run run-vlm ollama-serve ollama-pull graph stats lint format typecheck test check clean clean-output \
 	deteval-init deteval-review deteval-sweep deteval-report deteval-run ui \
+	regress-predict regress-review regress-report \
 	gallery-calib gallery-review gallery-resolve gallery-calibrate gallery-plot gallery-refine gallery-clean-labels
 
 help: ## Show available targets
@@ -91,7 +95,18 @@ deteval-run: ## Det eval for CI: init + review + report (IMAGE, PREDS, ARGS for 
 	uv run cleanup deteval run --run $(DRUN) --image $(IMAGE) $(DPREDS) --judge $(DJUDGE) \
 		--threshold $(THRESHOLD) $(ARGS)
 
-ui: ## UI on http://127.0.0.1:8765: pick gallery cleanup (GALLERY, RUN) or detection eval
+regress-predict: ## Regression: run URI with PRESET over SUITE as a new entry (TAG=...)
+	uv run cleanup regress predict --suite $(SUITE) --preset $(PRESET) --mlflow-model-uri $(URI) \
+		$(if $(TAG),--tag $(TAG),) $(ARGS)
+
+regress-review: ## Regression: VLM verdicts on every image of SUITE (RJUDGE=..., ARGS="--sweep")
+	uv run cleanup regress review --suite $(SUITE) --judge $(RJUDGE) $(ARGS)
+
+regress-report: ## Regression: report of SUITE at THRESHOLD, TGT vs REF
+	uv run cleanup regress report --suite $(SUITE) --threshold $(THRESHOLD) \
+		$(if $(REF),--reference $(REF),) $(if $(TGT),--target $(TGT),)
+
+ui: ## UI on http://127.0.0.1:8765: gallery cleanup (GALLERY, RUN), detection eval or regression
 	uv run cleanup ui --run $(RUN) $(GARGS)
 
 ollama-serve: ## Start local Ollama server

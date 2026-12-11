@@ -10,11 +10,13 @@ from cleanup.deteval.cli import app as deteval_app
 from cleanup.gallery.cli import app as gallery_app
 from cleanup.graph import build_graph
 from cleanup.judge import Judge
+from cleanup.regress.cli import app as regress_app
 from cleanup.vlm import vlm_judge
 
 app = typer.Typer(no_args_is_help=True)
 app.add_typer(gallery_app, name="gallery")
 app.add_typer(deteval_app, name="deteval")
+app.add_typer(regress_app, name="regress")
 
 
 @app.callback()
@@ -50,9 +52,15 @@ def ui(
     det_runs_dir: Annotated[
         Path | None, typer.Option(help="Detection-eval runs [data/deteval]")
     ] = None,
+    regress_runs_dir: Annotated[
+        Path | None, typer.Option(help="Regression suites [data/regress]")
+    ] = None,
+    highfive_dir: Annotated[
+        Path | None, typer.Option(help="highfive-models checkout [../highfive-models]")
+    ] = None,
     port: Annotated[int, typer.Option(help="Local port")] = 8765,
 ) -> None:
-    """Browser UI on 127.0.0.1: pick gallery cleanup or detection eval.
+    """Browser UI on 127.0.0.1: pick gallery cleanup, detection eval or regression.
 
     The gallery part needs `--gallery-dir` with run `--run`; without it only detection eval
     is offered.
@@ -60,6 +68,7 @@ def ui(
     from cleanup.deteval.config import DetEvalSettings
     from cleanup.gallery.config import GallerySettings
     from cleanup.gallery.server import serve_ui
+    from cleanup.regress.config import RegressSettings
 
     def given(**values: Any) -> dict[str, Any]:
         """Only the options set on the command line (env / .env fill the rest)."""
@@ -78,6 +87,7 @@ def ui(
         run=run,
         deteval=DetEvalSettings(**given(runs_dir=det_runs_dir)),
         port=port,
+        regress=RegressSettings(**given(runs_dir=regress_runs_dir, highfive_dir=highfive_dir)),
     )
 
 

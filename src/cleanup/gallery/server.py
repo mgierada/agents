@@ -1,6 +1,7 @@
 import json
 import mimetypes
 import re
+import subprocess
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -43,12 +44,29 @@ from cleanup.gallery.refine import refine_gallery, refined_dir
 from cleanup.gallery.resolve import resolve_run
 from cleanup.gallery.review import judge_one
 from cleanup.gallery.run import load_run
+from cleanup.regress.api import (
+    build_spec,
+    predict_and_ingest,
+    reg_config,
+    reg_entry_log,
+    reg_frame,
+    reg_report,
+    reg_spend,
+    reg_suite,
+    start_entry,
+)
+from cleanup.regress.api import review as reg_review
+from cleanup.regress.config import RegressSettings, Suite
+from cleanup.regress.predict import stop
+from cleanup.regress.review import SuiteScope
 
 log = structlog.get_logger()
 
 SAFE_NAME = re.compile(r"^[A-Za-z0-9._%\-]+$")
 # Sub-folders of a detection-eval run the UI may load files from ("" = the run dir itself).
 DET_FILE_DIRS: tuple[str, ...] = ("", "crops", "montages", "report")
+# Detection-eval run name of a regression suite's image: rg.<suite>.<stem>.
+REG_RUN_PREFIX = "rg."
 DEFAULT_PAGE_SIZE = 60
 MAX_PAGE_SIZE = 500
 # judgements.jsonl field -> UI column.
@@ -428,13 +446,28 @@ class DetRegistry:
     default: str | None = None
     jobs: dict[str, Job] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    # Regression suites: their image runs are served as `rg.<suite>.<stem>`.
+    regress: RegressSettings | None = None
 
     def run(self, name: str | None) -> str:
         """A valid, existing run name; ValueError otherwise."""
+        return self.resolve(name)[1]
+
+    def resolve(self, name: str | None) -> tuple[DetEvalSettings, str]:
+        """(settings, run) of a deteval run or a suite image (`rg.<suite>.<stem>`)."""
         run: str = name or self.default or ""
-        if not SAFE_NAME.match(run) or not self.settings.run_paths(run).run_json.exists():
-            raise ValueError(f"unknown detection-eval run {run!r}")
-        return run
+        settings: DetEvalSettings = self.settings
+        if self.regress is not None and run.startswith(REG_RUN_PREFIX):
+            suite_name, _, run = run.removeprefix(REG_RUN_PREFIX).partition(".")
+            settings = self.regress.det_settings(self.regress.suite(suite_name), self.settings)
+        if not SAFE_NAME.match(run) or not settings.run_paths(run).run_json.exists():
+            if settings is not self.settings:
+                raise ValueError(
+                    f"image {run!r} has no run in {settings.runs_dir}: no entry of the suite"
+                    " was added to it yet"
+                )
+            raise ValueError(f"unknown detection-eval run {name!r}")
+        return settings, run
 
     def job(self, run: str) -> Job:
         """The run's job slot."""
@@ -450,23 +483,25 @@ def det_get(det: DetRegistry, path: str, query: dict[str, str]) -> Any:
         return det_config(det.settings)
     if path == "/api/det/cards":
         return det_cards(det.settings, threshold=query_threshold(det, query))
-    run: str = det.run(query.get("det_run"))
+    name: str | None = query.get("det_run")
+    settings, run = det.resolve(name)
     if path == "/api/det/meta":
-        return det_meta(det.settings, run)
+        return det_meta(settings, run)
     if path == "/api/det/view":
         return det_view(
-            det.settings,
+            settings,
             run,
             judge=query.get("judge") or None,
             threshold=query_threshold(det, query),
             with_curve=query.get("curve", "1") != "0",
+            url_run=name if settings is not det.settings else None,
         )
     if path == "/api/det/progress":
-        return det_progress(det.settings, run)
+        return det_progress(settings, run)
     if path == "/api/det/spend":
-        return det_spend(det.settings, run)
+        return det_spend(settings, run)
     if path == "/api/det/job":
-        return det.job(run).snapshot()
+        return det.job(name or run).snapshot()
     raise KeyError(path)
 
 
@@ -483,16 +518,17 @@ def det_post(det: DetRegistry, path: str, query: dict[str, str], body: dict[str,
     """Write endpoints of the detection-eval API; KeyError for unknown paths."""
     if path == "/api/det/init":
         return det_init(det.settings, body)
+    name: str | None = query.get("det_run")
+    settings, run = det.resolve(name)
+    job: Job = det.job(name or run)
     if path == "/api/det/judge_object":
-        return det_judge_object(det.settings, det.run(query.get("det_run")), body)
+        return det_judge_object(settings, run, body)
     if path == "/api/det/review":
-        run: str = det.run(query.get("det_run"))
-        return start_job_on(det.job(run), "review", lambda _p: det_review(det.settings, run, body))
+        return start_job_on(job, "review", lambda _p: det_review(settings, run, body))
     if path == "/api/det/sweep_review":
-        return det_sweep_review(det.settings, det.run(query.get("det_run")), body)
+        return det_sweep_review(settings, run, body)
     if path == "/api/det/sweep":
-        run = det.run(query.get("det_run"))
-        return start_job_on(det.job(run), "sweep", lambda _p: det_sweep(det.settings, run, body))
+        return start_job_on(job, "sweep", lambda _p: det_sweep(settings, run, body))
     raise KeyError(path)
 
 
@@ -503,20 +539,138 @@ def det_upload_route(det: DetRegistry | None, query: dict[str, str], raw: bytes)
     return det_upload(det.settings, name=query.get("name") or "upload", data=raw)
 
 
+@dataclass
+class RegRegistry:
+    """Regression suites; one background job (predict + ingest, or review) per suite.
+
+    The running prediction subprocess is kept so the UI can cancel it.
+    """
+
+    settings: RegressSettings
+    det: DetEvalSettings
+    jobs: dict[str, Job] = field(default_factory=dict)
+    processes: dict[str, subprocess.Popen[bytes]] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def suite(self, name: str | None) -> Suite:
+        """The named suite; ValueError for unknown names."""
+        return self.settings.suite(name or "")
+
+    def det_settings(self, suite: Suite, judge: str | None = None) -> DetEvalSettings:
+        """Detection-eval settings of the suite's image runs, with `judge` if given."""
+        base: DetEvalSettings = self.settings.det_settings(suite, self.det)
+        return base.model_copy(update={"judge": judge}) if judge else base
+
+    def job(self, suite: Suite) -> Job:
+        """The suite's job slot."""
+        with self.lock:
+            return self.jobs.setdefault(suite.name, Job())
+
+
+def reg_get(reg: RegRegistry, path: str, query: dict[str, str]) -> Any:
+    """Read-only regression API; KeyError for unknown paths."""
+    if path == "/api/reg/config":
+        return reg_config(reg.settings, reg.det)
+    suite: Suite = reg.suite(query.get("suite"))
+    det: DetEvalSettings = reg.det_settings(suite)
+    if path == "/api/reg/suite":
+        return reg_suite(det, suite)
+    if path == "/api/reg/report":
+        return reg_report(reg.settings, det, suite, query)
+    if path == "/api/reg/entry_log":
+        return reg_entry_log(reg.settings, suite, query.get("alias") or "")
+    if path == "/api/reg/job":
+        return reg.job(suite).snapshot()
+    if path == "/api/reg/progress":
+        progress: Path = suite.review_root / "review_progress.json"
+        return json.loads(progress.read_text()) if progress.exists() else {"status": "none"}
+    if path == "/api/reg/spend":
+        return reg_spend(suite)
+    raise KeyError(path)
+
+
+def reg_post(reg: RegRegistry, path: str, query: dict[str, str], body: dict[str, Any]) -> Any:
+    """Write endpoints of the regression API; KeyError for unknown paths."""
+    suite: Suite = reg.suite(query.get("suite"))
+    if path == "/api/reg/predict":
+        return start_reg_predict(reg, suite, body)
+    if path == "/api/reg/review":
+        det: DetEvalSettings = reg.det_settings(suite, str(body.get("judge") or "") or None)
+        scope = SuiteScope(
+            objects=bool(body.get("objects", True)),
+            sweep=bool(body.get("sweep")),
+            rejudge=bool(body.get("rejudge")),
+        )
+        kind: str = "review" if scope.objects else "sweep"
+        return start_job_on(reg.job(suite), kind, lambda _p: reg_review(det, suite, scope))
+    if path == "/api/reg/cancel":
+        process: subprocess.Popen[bytes] | None = reg.processes.get(suite.name)
+        if process is None or process.poll() is not None:
+            raise ValueError("no prediction is running for this suite")
+        stop(process)
+        return {"cancelled": True}
+    raise KeyError(path)
+
+
+def start_reg_predict(reg: RegRegistry, suite: Suite, body: dict[str, Any]) -> dict[str, Any]:
+    """Validate the form ({alias, tag, preset, spec}), write the manifest, start the job."""
+    job: Job = reg.job(suite)
+    if job.running:
+        raise ValueError(f"{job.kind} is already running for {suite.name}; wait for it")
+    spec = build_spec(reg.settings, body.get("preset") or None, dict(body.get("spec") or {}))
+    manifest = start_entry(
+        reg.settings,
+        suite,
+        alias=str(body.get("alias") or "").strip() or None,
+        tag=str(body.get("tag") or "").strip() or None,
+        spec=spec,
+    )
+
+    def keep(process: subprocess.Popen[bytes]) -> None:
+        reg.processes[suite.name] = process
+
+    def work(progress: Progress) -> dict[str, Any]:
+        done = predict_and_ingest(
+            reg.settings, reg.det_settings(suite), suite, manifest, progress, on_start=keep
+        )
+        return {"alias": done.alias, "status": done.status}
+
+    return start_job_on(job, f"predict {manifest.alias}", work) | {"alias": manifest.alias}
+
+
+def reg_file(reg: RegRegistry, path: str) -> Path | None:
+    """`/reg/<suite>/thumb|image/<stem>[.jpg]` -> a suite frame or its thumbnail; None if not."""
+    parts: list[str] = path.removeprefix("/reg/").split("/")
+    if (
+        len(parts) != 3
+        or parts[1] not in ("thumb", "image")
+        or not all(map(SAFE_NAME.match, parts))
+    ):
+        return None
+    suite_name, kind, name = parts
+    try:
+        suite: Suite = reg.suite(suite_name)
+    except ValueError:
+        return None
+    thumb_px: int | None = reg.det.thumb_px if kind == "thumb" else None
+    return reg_frame(suite, name.removesuffix(".jpg"), thumb_px)
+
+
 def det_file(det: DetRegistry, path: str) -> Path | None:
     """`/det/<run>/[<dir>/]<file>` -> the file, None when not allowed or missing."""
     parts: list[str] = path.removeprefix("/det/").split("/")
     if len(parts) not in (2, 3) or not all(SAFE_NAME.match(p) for p in parts):
         return None
-    run, *sub, name = parts
+    full_run, *sub, name = parts
     if (sub[0] if sub else "") not in DET_FILE_DIRS:
         return None
     try:
-        root: Path = det.settings.run_paths(det.run(run)).root
+        settings, run = det.resolve(full_run)
+        root: Path = settings.run_paths(run).root
         if not sub and name == "thumb.jpg":
-            return det_thumb(det.settings, run)
+            return det_thumb(settings, run)
         if sub == ["crops"] and name.startswith("sweep_") and not (root / "crops" / name).exists():
-            return det_sweep_crop(det.settings, run, name)
+            return det_sweep_crop(settings, run, name)
     except ValueError:
         return None
     file: Path = root.joinpath(*sub, name)
@@ -545,7 +699,10 @@ def api_runs(registry: RunRegistry) -> list[dict[str, Any]]:
 
 
 def make_handler(
-    registry: RunRegistry | None, det: DetRegistry | None = None, gallery_note: str = ""
+    registry: RunRegistry | None,
+    det: DetRegistry | None = None,
+    gallery_note: str = "",
+    reg: RegRegistry | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     """Request handler; each request picks its run with `?run=` (default: the served run).
 
@@ -565,9 +722,19 @@ def make_handler(
             if url.path in ("/", "/index.html"):
                 return self.send_bytes(page(), "text/html; charset=utf-8")
             if url.path == "/api/mode":
-                return self.send_json(ui_mode(registry, det, gallery_note))
+                return self.send_json(ui_mode(registry, det, gallery_note, reg))
             if url.path.startswith(("/api/det/", "/det/")):
                 return self.det_get(url.path, query)
+            if url.path.startswith("/api/reg/"):
+                if reg is None:
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+                return self.det_call(lambda: reg_get(reg, url.path, query))
+            if url.path.startswith("/reg/"):
+                frame: Path | None = reg_file(reg, url.path) if reg else None
+                if frame is None:
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+                kind: str = mimetypes.guess_type(frame.name)[0] or "application/octet-stream"
+                return self.send_bytes(frame.read_bytes(), kind, cache=True)
             if registry is None:
                 return self.send_error(HTTPStatus.NOT_FOUND)
             if url.path == "/api/runs":
@@ -613,6 +780,10 @@ def make_handler(
             run: str | None = query.get("run")
             if path.startswith("/api/det/"):
                 return self.det_post(path, query, body)
+            if path.startswith("/api/reg/"):
+                if reg is None:
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+                return self.det_call(lambda: reg_post(reg, path, query, body))
             if registry is None:
                 return self.send_error(HTTPStatus.NOT_FOUND)
             try:
@@ -1001,7 +1172,12 @@ def api_job(state: RunState) -> dict[str, Any]:
     return state.job.snapshot()
 
 
-def ui_mode(registry: RunRegistry | None, det: DetRegistry | None, note: str) -> dict[str, Any]:
+def ui_mode(
+    registry: RunRegistry | None,
+    det: DetRegistry | None,
+    note: str,
+    reg: RegRegistry | None = None,
+) -> dict[str, Any]:
     """What the landing page offers: each app's availability and a one-line summary."""
     gallery: dict[str, Any] = {"available": registry is not None, "note": note}
     if registry is not None:
@@ -1016,10 +1192,21 @@ def ui_mode(registry: RunRegistry | None, det: DetRegistry | None, note: str) ->
             "runs": len(det_runs(det.settings)) if det else 0,
             "runs_dir": str(det.settings.runs_dir) if det else "",
         },
+        "regress": {
+            "available": reg is not None,
+            "runs_dir": str(reg.settings.runs_dir) if reg else "",
+            "highfive_dir": str(reg.settings.highfive_dir) if reg else "",
+        },
     }
 
 
-def serve_ui(gallery: GallerySettings, run: str, deteval: DetEvalSettings, port: int) -> None:
+def serve_ui(
+    gallery: GallerySettings,
+    run: str,
+    deteval: DetEvalSettings,
+    port: int,
+    regress: RegressSettings | None = None,
+) -> None:
     """Serve the one UI (landing page, gallery cleanup, detection eval) until interrupted.
 
     The gallery part needs run `run` of `gallery`; without it only detection eval is offered
@@ -1032,9 +1219,10 @@ def serve_ui(gallery: GallerySettings, run: str, deteval: DetEvalSettings, port:
         note = f"{state.items.height:,} crops"
     except Exception as exc:  # noqa: BLE001 - any load failure only disables the gallery part
         registry, note = None, f"not available: {exc}"
-    det = DetRegistry(settings=deteval)
+    det = DetRegistry(settings=deteval, regress=regress)
+    reg: RegRegistry | None = RegRegistry(settings=regress, det=deteval) if regress else None
     log.info("ui", url=f"http://127.0.0.1:{port}", gallery=note, det_runs=str(deteval.runs_dir))
-    listen(make_handler(registry, det, gallery_note=note), port)
+    listen(make_handler(registry, det, gallery_note=note, reg=reg), port)
 
 
 def listen(handler: type[BaseHTTPRequestHandler], port: int) -> None:

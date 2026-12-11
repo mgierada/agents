@@ -401,3 +401,41 @@ verdict, **Run judge** with a VLM picked from a list (configured judges, judges 
 run, or any spec via "other…"), and **New run…**: type local paths or an image URL, or pick
 files (copied to `<runs_dir>/_uploads/`, name kept); run name, aliases and the image next to
 the JSONs are filled in from the file names; models can be added and removed.
+
+## Regression tests (`cleanup regress`)
+
+Runs a model over a highfive-models regression suite and evaluates it two ways: target-brand
+**pickup** against the suite's ground truth (free, same numbers as highfive's
+`analyze-regression-test`) and the detection eval's **VLM verdicts** on every box of every
+image. UI: `make ui`, then *Regression*; the same steps run from the CLI.
+
+- **Suite**: `submodel_1` or `submodel_1_mod_content` of the highfive checkout
+  (`--highfive-dir`, default `../highfive-models`): ground-truth CSV and frame dir.
+- **Entry**: one model variant over a suite. `predict` runs highfive's
+  `run-predictions-highfive-urls` in highfive's own uv env (its credentials: MLflow token,
+  `EMBEDDINGS_DB_URL` for `use_db`), output to `data/regress/<suite>/entries/<alias>/`
+  (`manifest.json`, `predict.log`, `predictions/`). highfive's regression CSVs are not touched.
+- **Image runs**: each frame is a detection-eval run (`data/regress/<suite>/images/<stem>/`,
+  image symlinked). A new entry's boxes join the existing objects (ids and boxes kept), so
+  verdicts of earlier entries stay valid and only new objects are judged. In the UI an image
+  opens in the detection-eval view (run `rg.<suite>.<stem>`), with prev / next over the grid.
+- **Review**: crops of many images share a review sheet; `--sweep` adds one whole-image pass
+  per image. Resumable; spend in `data/regress/<suite>/review/`.
+- **Report**: per entry pickup (recall, top recall, mean rank, labels/img) and pooled judged
+  metrics; with `--reference` / `--target`, highfive's per-image status (improved, regressed,
+  no_change, no-detection, incorrect). No gates. Score threshold 0 reproduces highfive's pickup.
+  Judged recall is relative to every entry's objects, so adding an entry can lower the others'.
+
+Model options come from named presets in `regress_presets.toml`, overridden per run:
+
+```bash
+uv run cleanup regress predict --suite submodel_1 --preset rfdetr_db --tag with_db \
+  --mlflow-model-uri mlflow-artifacts:/9/b3a67eb87d6642c19653fba4bc9e2f1c/artifacts/weights/checkpoint_best_total.pth
+uv run cleanup regress predict --suite submodel_1 --preset yolov8 \
+  --mlflow-model-uri runs:/8baece93d3254f4bbba644c5ec89929d/hf_yolov8_model
+uv run cleanup regress review --suite submodel_1 --judge claude:claude-haiku-5-5 --sweep
+uv run cleanup regress report --suite submodel_1 --reference 8baece93 --target b3a67eb8_with_db
+uv run cleanup regress run --suite submodel_1 --preset rfdetr_db --mlflow-model-uri ... --reference 8baece93
+uv run cleanup regress entries --suite submodel_1
+uv run cleanup regress ingest --suite submodel_1 --alias <alias>   # finish a crashed ingest
+```

@@ -30,7 +30,7 @@ from typing import Any
 import polars as pl
 from pydantic import BaseModel
 
-from cleanup.deteval.build import LoadedRun
+from cleanup.deteval.build import BOX_COLUMNS, Box, LoadedRun, iou, row_box
 from cleanup.deteval.judge import LOGO_LABELS
 from cleanup.gallery import jsonl
 
@@ -214,6 +214,31 @@ def sweep_finds(
     return True, [f | {"review": decisions.get(f["miss_id"])} for f in finds]
 
 
+def sweep_rows(loaded: LoadedRun) -> list[dict[str, Any]]:
+    """sweep.jsonl with each find's `covered_by` checked against the run's current objects.
+
+    Stored coverage is from the time of the sweep; a model added to the run since (regression
+    suites grow) may have boxed a logo the sweep reported as missed.
+    """
+    match_iou: float = float(loaded.meta.get("settings", {}).get("sweep_match_iou", 0.3))
+    reps: list[tuple[str, Box]] = [
+        (r["object_id"], row_box(r))
+        for r in loaded.objects.select("object_id", *BOX_COLUMNS).iter_rows(named=True)
+    ]
+    return [
+        row | {"missed": [m | {"covered_by": covering(m, reps, match_iou)} for m in row["missed"]]}
+        if "missed" in row
+        else row
+        for row in jsonl.read(loaded.paths.sweep)
+    ]
+
+
+def covering(miss: dict[str, Any], reps: list[tuple[str, Box]], match_iou: float) -> str | None:
+    """The first object overlapping a sweep find by `match_iou`, else None."""
+    box: Box = row_box(miss)
+    return next((oid for oid, rep in reps if iou(box, rep) >= match_iou), None)
+
+
 def miss_id(row: int, miss: dict[str, Any], index: int) -> str:
     """Id of one find: sweep.jsonl row and the find's id within that sweep."""
     return f"sw{row}_{miss.get('sweep_id') or f's{index:03d}'}"
@@ -325,46 +350,97 @@ def model_metrics(
     """Counts and rates of one model from its detection and object statuses; `n_identified`
     is every logo the judge identified (end-to-end recall's denominator)."""
     duplicates: int = count(dets, "status", "duplicate")
-    tp: int = count(objs, "status", "tp")
-    fp: int = count(objs, "status", "fp") + duplicates
-    fn: int = count(objs, "status", "fn") + n_sweep
-    tn: int = count(objs, "status", "tn")
-    precision: float | None = ratio(tp, tp + fp)
-    recall: float | None = ratio(tp, tp + fn)
+    return metrics_from_counts(
+        model=model,
+        threshold=threshold,
+        counts=MetricCounts(
+            emitted=int((dets["status"] != "below").sum()),
+            tp=count(objs, "status", "tp"),
+            fp=count(objs, "status", "fp") + duplicates,
+            fp_duplicate=duplicates,
+            fn=count(objs, "status", "fn") + n_sweep,
+            fn_sweep=n_sweep,
+            tn=count(objs, "status", "tn"),
+            unjudged=count(objs, "status", "unjudged"),
+            id_tp=count(dets, "id_status", "tp"),
+            id_fp_wrong_brand=count(dets, "id_status", "fp_wrong_brand"),
+            id_fp_unrecognisable=count(dets, "id_status", "fp_unrecognisable"),
+            id_fn=count(dets, "id_status", "fn"),
+            id_tn=count(dets, "id_status", "tn"),
+            n_identified=n_identified,
+        ),
+    )
+
+
+class MetricCounts(BaseModel):
+    """The counts behind a model's rates; summed over images for a regression suite."""
+
+    emitted: int = 0
+    tp: int = 0
+    fp: int = 0
+    fp_duplicate: int = 0
+    fn: int = 0
+    fn_sweep: int = 0
+    tn: int = 0
+    unjudged: int = 0
+    id_tp: int = 0
+    id_fp_wrong_brand: int = 0
+    id_fp_unrecognisable: int = 0
+    id_fn: int = 0
+    id_tn: int = 0
+    n_identified: int = 0
+
+    def __add__(self, other: "MetricCounts") -> "MetricCounts":
+        """Field-wise sum."""
+        return MetricCounts(
+            **{
+                name: getattr(self, name) + getattr(other, name)
+                for name in MetricCounts.model_fields
+            }
+        )
+
+    @classmethod
+    def of(cls, metrics: ModelMetrics, n_identified: int) -> "MetricCounts":
+        """The counts of computed metrics (`n_identified`: the run's identified logos)."""
+        return cls.model_validate(metrics.model_dump() | {"n_identified": n_identified})
+
+
+def metrics_from_counts(model: str, threshold: float, counts: MetricCounts) -> ModelMetrics:
+    """Rates from counts; None where a denominator is zero."""
+    c: MetricCounts = counts
+    precision: float | None = ratio(c.tp, c.tp + c.fp)
+    recall: float | None = ratio(c.tp, c.tp + c.fn)
     f1: float | None = (
         2 * precision * recall / (precision + recall)
         if precision is not None and recall is not None and precision + recall
         else None
     )
-    id_tp: int = count(dets, "id_status", "tp")
-    wrong_brand: int = count(dets, "id_status", "fp_wrong_brand")
-    unverified: int = count(dets, "id_status", "fp_unrecognisable")
-    id_fn: int = count(dets, "id_status", "fn")
+    id_fp: int = c.id_fp_wrong_brand + c.id_fp_unrecognisable
     return ModelMetrics(
         model=model,
         threshold=threshold,
-        emitted=int((dets["status"] != "below").sum()),
-        tp=tp,
-        fp=fp,
-        fp_duplicate=duplicates,
-        fn=fn,
-        fn_sweep=n_sweep,
-        tn=tn,
-        unjudged=count(objs, "status", "unjudged"),
+        emitted=c.emitted,
+        tp=c.tp,
+        fp=c.fp,
+        fp_duplicate=c.fp_duplicate,
+        fn=c.fn,
+        fn_sweep=c.fn_sweep,
+        tn=c.tn,
+        unjudged=c.unjudged,
         precision=precision,
         recall=recall,
         f1=f1,
-        fp_share=ratio(fp, tp + fp),
-        fpr=ratio(fp, fp + tn),
-        id_tp=id_tp,
-        id_fp=wrong_brand + unverified,
-        id_fp_wrong_brand=wrong_brand,
-        id_fp_unrecognisable=unverified,
-        id_fn=id_fn,
-        id_tn=count(dets, "id_status", "tn"),
-        id_precision=ratio(id_tp, id_tp + wrong_brand + unverified),
-        id_recall=ratio(id_tp, id_tp + wrong_brand + id_fn),
-        e2e_recall=ratio(id_tp, n_identified),
+        fp_share=ratio(c.fp, c.tp + c.fp),
+        fpr=ratio(c.fp, c.fp + c.tn),
+        id_tp=c.id_tp,
+        id_fp=id_fp,
+        id_fp_wrong_brand=c.id_fp_wrong_brand,
+        id_fp_unrecognisable=c.id_fp_unrecognisable,
+        id_fn=c.id_fn,
+        id_tn=c.id_tn,
+        id_precision=ratio(c.id_tp, c.id_tp + id_fp),
+        id_recall=ratio(c.id_tp, c.id_tp + c.id_fp_wrong_brand + c.id_fn),
+        e2e_recall=ratio(c.id_tp, c.n_identified),
     )
 
 
@@ -507,7 +583,7 @@ def evaluate(
     """Report for `judge` (None: the judge with most verdicts) at `threshold`, plus the
     detection and object statuses behind it (for the UI)."""
     rows: list[dict[str, Any]] = jsonl.read(loaded.paths.judgements)
-    sweeps: list[dict[str, Any]] = jsonl.read(loaded.paths.sweep)
+    sweeps: list[dict[str, Any]] = sweep_rows(loaded)
     judges: list[str] = judges_used(rows + sweeps)
     chosen: str | None = judge or default_judge(rows, judges)
     truth: pl.DataFrame = truth_frame(loaded.objects, rows, chosen)

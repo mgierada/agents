@@ -283,7 +283,7 @@ class ObjectReviewer:
         """Render and save the sheet, then call the judge with retries on bad output."""
         s: DetEvalSettings = self.settings
         sheet: Image.Image = review_sheet(
-            crops=[self.paths.crops / f"{o}.jpg" for o in unit.crop_ids],
+            crops=[self.crop_file(o) for o in unit.crop_ids],
             references=[],
             brand="",
             tile_px=s.tile_px,
@@ -308,6 +308,10 @@ class ObjectReviewer:
     def ask(self, messages: list[BaseMessage]) -> SheetVerdict:
         """One judge call, validated."""
         return SheetVerdict.model_validate(self.chain.invoke(input=messages))
+
+    def crop_file(self, crop_id: str) -> Path:
+        """The crop shown for `crop_id` (an object of the run)."""
+        return self.paths.crops / f"{crop_id}.jpg"
 
 
 def object_rows(

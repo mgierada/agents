@@ -1,0 +1,14 @@
+[yolov8]
+model_kind = "yolov8"
+confidence_threshold = 0.3
+
+[rfdetr_db]
+model_kind = "rfdetr"
+confidence_threshold = 0.1
+identify_logos = true
+use_db = true
+gallery_dir = "pre_processed/relabelled-flagged-judged_refined_ben_moore"
+min_vote_share = 0.3
+min_similarity = 0.8
+gallery_min_side_px = 20
+rank_by = "detector_x_vote"

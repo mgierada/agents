@@ -17,7 +17,7 @@ from cleanup.deteval.build import (
     name_parts,
 )
 from cleanup.deteval.config import DetEvalSettings
-from cleanup.deteval.metrics import evaluate, miss_id, sweep_finds, sweep_misses
+from cleanup.deteval.metrics import evaluate, miss_id, sweep_finds, sweep_misses, sweep_rows
 from cleanup.deteval.review import DetReviewScope, judge_object, review_run
 from cleanup.gallery import jsonl
 from cleanup.gallery.pricing import spend_report
@@ -160,8 +160,12 @@ def det_view(
     judge: str | None,
     threshold: float,
     with_curve: bool,
+    url_run: str | None = None,
 ) -> dict[str, Any]:
-    """Report plus every object and box with its status at `threshold`, for drawing."""
+    """Report plus every object and box with its status at `threshold`, for drawing.
+
+    `url_run` is the run's name in file URLs when it differs (a regression suite's image).
+    """
     loaded: LoadedRun = load_run(settings, run)
     report, dets, objs = evaluate(
         loaded,
@@ -205,16 +209,14 @@ def det_view(
             "id_status",
             "brand",
         ).to_dicts(),
-        "sweep": [f | {"crop": sweep_crop_url(run, f["miss_id"])} for f in finds],
-        "image": f"/det/{run}/{loaded.meta['image_file']}",
+        "sweep": [f | {"crop": sweep_crop_url(url_run or run, f["miss_id"])} for f in finds],
+        "image": f"/det/{url_run or run}/{loaded.meta['image_file']}",
     }
 
 
 def run_sweep_finds(loaded: LoadedRun, judge: str | None) -> tuple[bool, list[dict[str, Any]]]:
     """Every find of the judge's newest sweep, with its human review decision."""
-    return sweep_finds(
-        jsonl.read(loaded.paths.sweep), judge, jsonl.read(loaded.paths.sweep_reviews)
-    )
+    return sweep_finds(sweep_rows(loaded), judge, jsonl.read(loaded.paths.sweep_reviews))
 
 
 def sweep_crop_url(run: str, miss_id: str) -> str:

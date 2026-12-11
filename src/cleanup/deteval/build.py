@@ -104,11 +104,7 @@ def init_run(
     paths.root.mkdir(parents=True, exist_ok=True)
     image_path: Path = fetch_image(source=image, paths=paths)
     width, height = check_size(image_path, frames)
-    generic: frozenset[str] = (
-        frozenset(g.strip().lower() for g in settings.generic_labels)
-        if settings.drop_generic
-        else frozenset()
-    )
+    generic: frozenset[str] = generic_set(settings)
     raw: pl.DataFrame = detections_frame(frames=frames, width=width, height=height, generic=generic)
     detections, objects = group_objects(detections=raw, min_iou=settings.group_iou)
     write_crops(image_path=image_path, objects=objects, paths=paths, settings=settings)
@@ -138,6 +134,83 @@ def init_run(
     paths.run_json.write_text(json.dumps(meta, indent=2))
     log.info("deteval_run_created", run=str(paths.root), boxes=raw.height, objects=objects.height)
     return paths
+
+
+def extend_run(
+    settings: DetEvalSettings,
+    run: str,
+    image: Path,
+    frames: dict[str, Frame],
+    model_ids: dict[str, str],
+) -> DetRunPaths:
+    """Add models to a run, creating it (image symlinked, not copied) when missing.
+
+    Existing objects keep their id and box (see `group_objects`), so verdicts, crops and
+    sweeps stay valid; only objects no earlier model boxed are new and need judging.
+    `frames` are the new models' predictions for this image, by alias.
+    """
+    paths: DetRunPaths = settings.run_paths(run)
+    existing: LoadedRun | None = load_run(settings, run) if paths.run_json.exists() else None
+    meta: dict[str, Any] = existing.meta if existing else new_meta(paths, image, settings)
+    taken: set[str] = set(meta["models"]) & set(frames)
+    if taken:
+        raise ValueError(f"{run}: models {sorted(taken)} are already in the run")
+    image_path: Path = paths.root / meta["image_file"]
+    width, height = check_size(image_path, frames)
+    generic: frozenset[str] = generic_set(settings)
+    added: pl.DataFrame = detections_frame(
+        frames=frames, width=width, height=height, generic=generic
+    )
+    raw: pl.DataFrame = (
+        pl.concat([existing.detections.select(added.columns), added]) if existing else added
+    ).sort(["score", "det_id"], descending=[True, False])
+    detections, objects = group_objects(
+        detections=raw, min_iou=settings.group_iou, seeds=existing.objects if existing else None
+    )
+    write_crops(image_path=image_path, objects=objects, paths=paths, settings=settings)
+    detections.write_parquet(paths.detections)
+    objects.write_parquet(paths.objects)
+    meta |= {
+        "width": width,
+        "height": height,
+        "models": [*meta["models"], *frames],
+        "model_ids": meta["model_ids"] | model_ids,
+        "n_detections": raw.height,
+        "n_generic_dropped": meta["n_generic_dropped"]
+        | {
+            alias: sum(1 for d in f.detections if d.is_logo and is_generic(d.label, generic))
+            for alias, f in frames.items()
+        },
+        "n_objects": objects.height,
+    }
+    paths.run_json.write_text(json.dumps(meta, indent=2))
+    return paths
+
+
+def new_meta(paths: DetRunPaths, image: Path, settings: DetEvalSettings) -> dict[str, Any]:
+    """run.json of an empty run whose image is a symlink to `image`."""
+    paths.root.mkdir(parents=True, exist_ok=True)
+    suffix: str = image.suffix.lower() if image.suffix.lower() in IMAGE_SUFFIXES else DEFAULT_SUFFIX
+    link: Path = paths.image_file(suffix)
+    link.unlink(missing_ok=True)
+    link.symlink_to(image.resolve())
+    return {
+        "created_at": now(),
+        "image_source": str(image),
+        "image_file": link.name,
+        "models": [],
+        "model_ids": {},
+        "prediction_files": {},
+        "n_generic_dropped": {},
+        "settings": settings.model_dump(mode="json"),
+    }
+
+
+def generic_set(settings: DetEvalSettings) -> frozenset[str]:
+    """Lower-cased generic labels dropped at init, empty when they are kept."""
+    if not settings.drop_generic:
+        return frozenset()
+    return frozenset(g.strip().lower() for g in settings.generic_labels)
 
 
 def load_run(settings: DetEvalSettings, run: str) -> LoadedRun:
@@ -251,15 +324,23 @@ def row_box(row: dict[str, Any]) -> Box:
     return Box(row["x1"], row["y1"], row["x2"], row["y2"])
 
 
-def group_objects(detections: pl.DataFrame, min_iou: float) -> tuple[pl.DataFrame, pl.DataFrame]:
+def group_objects(
+    detections: pl.DataFrame, min_iou: float, seeds: pl.DataFrame | None = None
+) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Greedy grouping of every model's boxes into objects, best score first.
 
     A box joins the first object whose representative (its best box) overlaps it by `min_iou`,
     else starts a new object. Within an object, every box of a model but its best is a
     duplicate (the detector fired twice on one thing). Returns (detections with object_id and
     duplicate, objects).
+
+    `seeds` (an earlier objects frame) are the first representatives: they keep their id and
+    box, so verdicts on them stay valid when models are added. Regrouping the earlier boxes
+    puts each one back in its old object (seeds keep creation order and come first).
     """
-    reps: list[Box] = []
+    reps: list[Box] = [] if seeds is None else [row_box(r) for r in seeds.iter_rows(named=True)]
+    ids: list[str] = [] if seeds is None else seeds["object_id"].to_list()
+    next_index: int = max((object_index(i) for i in ids), default=-1) + 1
     assigned: list[str] = []
     for row in detections.iter_rows(named=True):
         box: Box = row_box(row)
@@ -268,19 +349,39 @@ def group_objects(detections: pl.DataFrame, min_iou: float) -> tuple[pl.DataFram
         )
         if match is None:
             reps.append(box)
+            ids.append(object_id(next_index))
+            next_index += 1
             match = len(reps) - 1
-        assigned.append(object_id(match))
+        assigned.append(ids[match])
     with_objects: pl.DataFrame = detections.with_columns(
         object_id=pl.Series(assigned, dtype=pl.String)
     ).with_columns(
         duplicate=pl.int_range(pl.len()).over(["object_id", "model"]) > 0  # rows are score-sorted
     )
-    return with_objects, objects_frame(with_objects)
+    objects: pl.DataFrame = objects_frame(with_objects)
+    return with_objects, objects if seeds is None else keep_seed_boxes(objects, seeds)
+
+
+def keep_seed_boxes(objects: pl.DataFrame, seeds: pl.DataFrame) -> pl.DataFrame:
+    """Objects with each seeded one's box as before, though a new box may now score higher."""
+    seed_boxes: pl.DataFrame = seeds.select(
+        "object_id", *(pl.col(c).alias(f"{c}_seed") for c in BOX_COLUMNS)
+    )
+    return (
+        objects.join(seed_boxes, on="object_id", how="left")
+        .with_columns(pl.coalesce(f"{c}_seed", c).alias(c) for c in BOX_COLUMNS)
+        .drop(f"{c}_seed" for c in BOX_COLUMNS)
+    )
 
 
 def object_id(index: int) -> str:
     """'o000', 'o001', ..."""
     return f"o{index:03d}"
+
+
+def object_index(oid: str) -> int:
+    """'o012' -> 12."""
+    return int(oid.removeprefix("o"))
 
 
 def objects_frame(detections: pl.DataFrame) -> pl.DataFrame:
@@ -313,10 +414,17 @@ def padded(box: Box, pad: float, width: int, height: int) -> tuple[int, int, int
 def write_crops(
     image_path: Path, objects: pl.DataFrame, paths: DetRunPaths, settings: DetEvalSettings
 ) -> None:
-    """One padded crop per object, `crops/<object_id>.jpg`."""
+    """One padded crop per object, `crops/<object_id>.jpg`; existing crops are kept."""
+    todo: list[dict[str, Any]] = [
+        r
+        for r in objects.iter_rows(named=True)
+        if not (paths.crops / f"{r['object_id']}.jpg").exists()
+    ]
+    if not todo:
+        return
     image: Image.Image = open_image(image_path).convert("RGB")
     paths.crops.mkdir(parents=True, exist_ok=True)
-    for row in objects.iter_rows(named=True):
+    for row in todo:
         area: tuple[int, int, int, int] = padded(
             row_box(row), settings.crop_pad, image.width, image.height
         )
