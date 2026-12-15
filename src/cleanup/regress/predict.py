@@ -7,6 +7,7 @@ The suite (ground-truth CSV and frames) is read from the runs dir, not from high
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 from collections.abc import Callable
@@ -147,7 +148,19 @@ def predict_command(
     ]
     urls: list[str] = [arg for url in frame_urls for arg in ("--frame-url", url)]
     extra: list[str] = [arg for wanted, args in optional if wanted for arg in args]
-    return ["uv", "run", HIGHFIVE_SCRIPT, HIGHFIVE_COMMAND, *flags, *extra, *urls]
+    uv_run: list[str] = ["uv", "run", HIGHFIVE_SCRIPT, HIGHFIVE_COMMAND]
+    return [*env_prefix(settings), *uv_run, *flags, *extra, *urls]
+
+
+def env_prefix(settings: RegressSettings) -> list[str]:
+    """`direnv exec <highfive_dir>` when highfive keeps its env in an .envrc and direnv is
+    installed (and `settings.direnv`): highfive then sees what a shell in its checkout sees,
+    e.g. MLFLOW_TRACKING_URI (without it MLflow falls back to a local ./mlflow.db). Else none:
+    the env of this process is passed on as is."""
+    envrc: Path = settings.highfive_dir / ".envrc"
+    if not settings.direnv or not envrc.is_file() or shutil.which("direnv") is None:
+        return []
+    return ["direnv", "exec", str(settings.highfive_dir.resolve())]
 
 
 def run_predictions(

@@ -14,6 +14,7 @@ from PIL import Image
 from typer.testing import CliRunner
 
 import cleanup.deteval.review as det_review
+import cleanup.regress.predict as predict
 from cleanup.cli import app
 from cleanup.deteval.build import load_run
 from cleanup.deteval.config import DetEvalSettings
@@ -708,3 +709,22 @@ def test_plan_counts_sweeps_per_judge(
     other: DetEvalSettings = det.model_copy(update={"judge": "ollama:other"})
     plan_other = reg_plan(other, suite, rejudge=False, resweep=False)
     assert (plan_other["sweeps"], plan_other["swept"], plan_other["swept_by_others"]) == (3, 0, 3)
+
+
+def test_predict_runs_under_direnv_when_highfive_has_an_envrc(
+    settings: RegressSettings, suite: Suite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """highfive's MLflow URI and token live in its .envrc (direnv); without them MLflow writes
+    a local mlflow.db instead of reaching the server."""
+    spec = ModelSpec(mlflow_model_uri="runs:/x/m")
+    monkeypatch.setattr(predict.shutil, "which", lambda name: f"/bin/{name}")
+    assert predict_command(settings, suite, spec, [], Path("/out"))[0] == "uv"  # no .envrc
+
+    (settings.highfive_dir / ".envrc").write_text("export MLFLOW_TRACKING_URI=http://x\n")
+    command: list[str] = predict_command(settings, suite, spec, [], Path("/out"))
+    assert command[:5] == ["direnv", "exec", str(settings.highfive_dir.resolve()), "uv", "run"]
+
+    off: RegressSettings = settings.model_copy(update={"direnv": False})
+    assert predict_command(off, suite, spec, [], Path("/out"))[0] == "uv"
+    monkeypatch.setattr(predict.shutil, "which", lambda name: None)  # direnv not installed
+    assert predict_command(settings, suite, spec, [], Path("/out"))[0] == "uv"

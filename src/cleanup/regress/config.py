@@ -113,6 +113,9 @@ class RegressSettings(BaseSettings):
     # Checkout of highfive-models: only runs the predictions (its script, in its own uv env).
     # Suites (ground-truth CSV and frames) live in runs_dir.
     highfive_dir: Path = Path("../highfive-models")
+    # Run highfive under `direnv exec <highfive_dir>` when it has an .envrc: its env (MLflow
+    # tracking URI and token, EMBEDDINGS_DB_URL, ...) is only exported there, by direnv.
+    direnv: bool = True
     presets: Path = Path("regress_presets.toml")
     # Strip `___vN` brand-variation suffixes before comparing labels (pickup and status).
     normalize_variations: bool = False

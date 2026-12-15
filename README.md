@@ -417,8 +417,9 @@ image. UI: `make ui`, then *Regression*; the same steps run from the CLI.
   predictions. The highfive checkout (`--highfive-dir`, default `../highfive-models`) only runs
   the predictions.
 - **Entry**: one model variant over a suite. `predict` runs highfive's
-  `run-predictions-highfive-urls` in highfive's own uv env (its credentials: MLflow token,
-  `EMBEDDINGS_DB_URL` for `use_db`), output to `data/regress/<suite>/entries/<alias>/`
+  `run-predictions-highfive-urls` in highfive's own uv env, under `direnv exec <highfive_dir>`
+  when it has an `.envrc` (its MLflow tracking URI and token, `EMBEDDINGS_DB_URL` for `use_db`;
+  without them MLflow writes a local `mlflow.db`; `CLEANUP_REGRESS_DIRENV=false` turns it off), output to `data/regress/<suite>/entries/<alias>/`
   (`manifest.json`, `predict.log`, `predictions/`). highfive's regression CSVs are not touched.
 - **Image runs**: each frame is a detection-eval run (`data/regress/<suite>/images/<stem>/`,
   image symlinked). A new entry's boxes join the existing objects (ids and boxes kept), so
