@@ -42,11 +42,17 @@ TILE_SEPARATOR = "/"
 
 @dataclass(frozen=True)
 class SuiteScope:
-    """What `review_suite` does: judge objects and/or sweep images."""
+    """What `review_suite` does: judge objects and/or sweep images.
+
+    An image the judge already swept is left alone: its objects are judged again only with
+    `rejudge` (which also re-judges objects it judged), and it is swept again only with
+    `resweep`.
+    """
 
     objects: bool = True
     sweep: bool = False
     rejudge: bool = False
+    resweep: bool = False
     max_units: int | None = None
 
 
@@ -89,7 +95,8 @@ def plan(
     sweeps: list[SweepUnit] = []
     for stem in image_runs(det, suite):
         loaded: LoadedRun = load_run(det, stem)
-        if scope.objects:
+        done: bool = swept(loaded.paths, det.judge)
+        if scope.objects and (scope.rejudge or not done):
             rows = pending_objects(loaded, det.judge, scope.rejudge).select(
                 "object_id", "candidates"
             )
@@ -97,7 +104,7 @@ def plan(
                 PendingObject(stem=stem, object_id=oid, candidates=tuple(c))
                 for oid, c in rows.iter_rows()
             ]
-        if scope.sweep and (scope.rejudge or not swept(loaded.paths, det.judge)):
+        if scope.sweep and (scope.resweep or not done):
             sweeps.append(SweepUnit(unit_id=f"sweep_{stem}", crop_ids=(stem,)))
     size: int = det.montage_size
     units: list[ObjectUnit] = [

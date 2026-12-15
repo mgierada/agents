@@ -118,7 +118,9 @@ class EvalReport(BaseModel):
     run: str
     judge: str | None
     judges: list[str]
+    # The default score threshold; `thresholds` holds each model's own (the default unless set).
     threshold: float
+    thresholds: dict[str, float] = {}
     n_objects: int
     n_judged: int
     n_sweep_missed: int
@@ -267,15 +269,42 @@ def sweep_misses(
 ID_STATUSES: tuple[str, ...] = ("tp", "fp_wrong_brand", "fp_unrecognisable", "fn", "tn")
 
 
+def parse_thresholds(pairs: list[str]) -> dict[str, float]:
+    """`name:t` or `name=t` items (a model's or a model kind's own threshold), each clamped to
+    [0, 1]. ValueError for anything else."""
+    found: dict[str, float] = {}
+    for pair in pairs:
+        name, sep, value = pair.replace("=", ":").rpartition(":")
+        try:
+            if not (sep and name):
+                raise ValueError(pair)
+            found[name] = min(1.0, max(0.0, float(value)))
+        except ValueError as exc:
+            raise ValueError(f"threshold: expected <name>:<number>, got {pair!r}") from exc
+    return found
+
+
+def model_threshold(threshold: float, per_model: dict[str, float] | None) -> pl.Expr:
+    """Each row's score threshold: its model's in `per_model`, else `threshold`."""
+    if not per_model:
+        return pl.lit(threshold)
+    return pl.col("model").replace_strict(per_model, default=threshold, return_dtype=pl.Float64)
+
+
 def detection_status(
-    detections: pl.DataFrame, truth: pl.DataFrame, threshold: float, generic: tuple[str, ...]
+    detections: pl.DataFrame,
+    truth: pl.DataFrame,
+    threshold: float,
+    generic: tuple[str, ...],
+    per_model: dict[str, float] | None = None,
 ) -> pl.DataFrame:
     """Detections with `status` (below | duplicate | unjudged | tp | fp) and, for detection-TP
     boxes, `id_status` (one of ID_STATUSES). Rows are score-sorted per object and model, so
-    the TP box is the highest-scoring one: duplicates never get an id_status."""
+    the TP box is the highest-scoring one: duplicates never get an id_status. A box is below
+    when its score is under its model's threshold (`per_model`, else `threshold`)."""
     generic_norm: list[str] = [norm(g) for g in generic]
     status: pl.Expr = (
-        pl.when(pl.col("score") < threshold)
+        pl.when(pl.col("score") < model_threshold(threshold, per_model))
         .then(pl.lit("below"))
         .when(pl.col("duplicate"))
         .then(pl.lit("duplicate"))
@@ -305,11 +334,16 @@ def detection_status(
 
 
 def object_status(
-    detections: pl.DataFrame, truth: pl.DataFrame, models: list[str], threshold: float
+    detections: pl.DataFrame,
+    truth: pl.DataFrame,
+    models: list[str],
+    threshold: float,
+    per_model: dict[str, float] | None = None,
 ) -> pl.DataFrame:
-    """object_id, model, status (tp | fp | fn | tn | unjudged) for every object and model."""
+    """object_id, model, status (tp | fp | fn | tn | unjudged) for every object and model;
+    each model's boxes count from its own threshold (`per_model`, else `threshold`)."""
     hits: pl.DataFrame = (
-        detections.filter(pl.col("score") >= threshold)
+        detections.filter(pl.col("score") >= model_threshold(threshold, per_model))
         .select("object_id", "model")
         .unique()
         .with_columns(hit=pl.lit(True))
@@ -450,18 +484,21 @@ def score_models(
     threshold: float,
     generic: tuple[str, ...],
     misses: list[dict[str, Any]],
+    per_model: dict[str, float] | None = None,
 ) -> tuple[list[ModelMetrics], pl.DataFrame, pl.DataFrame]:
-    """(metrics per model, detection statuses, object statuses) at `threshold`; `misses` are
-    the sweep's logos outside every box."""
-    dets: pl.DataFrame = detection_status(loaded.detections, truth, threshold, generic)
-    objs: pl.DataFrame = object_status(loaded.detections, truth, loaded.models, threshold)
+    """(metrics per model, detection statuses, object statuses) at `threshold`, or a model's
+    own in `per_model`; `misses` are the sweep's logos outside every box."""
+    dets: pl.DataFrame = detection_status(loaded.detections, truth, threshold, generic, per_model)
+    objs: pl.DataFrame = object_status(
+        loaded.detections, truth, loaded.models, threshold, per_model
+    )
     n_identified: int = identified_logos(truth, misses)
     metrics: list[ModelMetrics] = [
         model_metrics(
             model=m,
             dets=dets.filter(pl.col("model") == m),
             objs=objs.filter(pl.col("model") == m),
-            threshold=threshold,
+            threshold=(per_model or {}).get(m, threshold),
             n_sweep=len(misses),
             n_identified=n_identified,
         )
@@ -579,9 +616,11 @@ def evaluate(
     threshold: float,
     generic: tuple[str, ...],
     with_curve: bool = True,
+    per_model: dict[str, float] | None = None,
 ) -> tuple[EvalReport, pl.DataFrame, pl.DataFrame]:
     """Report for `judge` (None: the judge with most verdicts) at `threshold`, plus the
-    detection and object statuses behind it (for the UI)."""
+    detection and object statuses behind it (for the UI). `per_model` sets a model's own
+    threshold (e.g. a model whose scores run lower); others use `threshold`."""
     rows: list[dict[str, Any]] = jsonl.read(loaded.paths.judgements)
     sweeps: list[dict[str, Any]] = sweep_rows(loaded)
     judges: list[str] = judges_used(rows + sweeps)
@@ -590,12 +629,13 @@ def evaluate(
     reviews: list[dict[str, Any]] = jsonl.read(loaded.paths.sweep_reviews)
     sweep_done, finds = sweep_finds(sweeps, chosen, reviews)
     misses: list[dict[str, Any]] = [f for f in finds if f["review"] != "reject"]
-    metrics, dets, objs = score_models(loaded, truth, threshold, generic, misses)
+    metrics, dets, objs = score_models(loaded, truth, threshold, generic, misses, per_model)
     report = EvalReport(
         run=loaded.paths.root.name,
         judge=chosen,
         judges=judges,
         threshold=threshold,
+        thresholds={m.model: m.threshold for m in metrics},
         n_objects=loaded.objects.height,
         n_judged=int(truth["verdict"].is_not_null().sum()),
         n_sweep_missed=len(misses),

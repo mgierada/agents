@@ -30,15 +30,16 @@ def render_markdown(report: SuiteReport) -> str:
     lines: list[str] = [
         f"# Regression: {report.suite}",
         "",
-        f"threshold {report.threshold} · judge {report.judge or '–'} · {report.n_images} images"
+        f"score ≥ {kind_text(report.kind_thresholds)} · judge {report.judge or '–'}"
+        f" · {report.n_images} images"
         f" · {report.n_judged}/{report.n_objects} objects judged"
         f" · {report.n_swept} images swept ({report.n_sweep_missed} missed logos,"
         f" {report.n_sweep_pending} unreviewed)",
         "",
         "## Pickup vs ground truth",
         "",
-        "| entry | recall | top recall | mean rank | labels/img |",
-        "|---|---|---|---|---|",
+        "| entry | score ≥ | recall | top recall | mean rank | labels/img |",
+        "|---|---|---|---|---|---|",
         *(pickup_line(p) for p in report.pickup),
         "",
         "## Judged (relative recall over all entries' objects + sweep)",
@@ -52,10 +53,16 @@ def render_markdown(report: SuiteReport) -> str:
     return "\n".join(lines) + "\n"
 
 
+def kind_text(kinds: dict[str, float]) -> str:
+    """'yolov8 0.30 · rfdetr 0.10', or '–' without entries."""
+    return " · ".join(f"{kind} {t:.2f}" for kind, t in kinds.items()) or "–"
+
+
 def pickup_line(p: PickupMetrics) -> str:
     """One entry's pickup row."""
     return (
-        f"| {p.entry} | {fmt(p.recall)} ({p.n_recalled}/{p.n_images}) | {fmt(p.top_recall)}"
+        f"| {p.entry} | {p.threshold:.2f} | {fmt(p.recall)} ({p.n_recalled}/{p.n_images})"
+        f" | {fmt(p.top_recall)}"
         f" | {fmt(p.mean_rank, 2)} | {fmt(p.labels_per_image, 2)} |"
     )
 

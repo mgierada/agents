@@ -19,6 +19,7 @@ import typer
 
 from cleanup.console import configure_logging
 from cleanup.deteval.config import DetEvalSettings
+from cleanup.deteval.metrics import parse_thresholds
 from cleanup.gallery.pricing import estimate_usd
 from cleanup.regress.api import build_spec, predict_and_ingest, review, start_entry
 from cleanup.regress.config import RegressSettings, Suite
@@ -50,10 +51,19 @@ Judge = Annotated[str | None, typer.Option(help="<provider>:<model>")]
 Effort = Annotated[str | None, typer.Option(help="Claude effort: low|medium|high")]
 Workers = Annotated[int | None, typer.Option(help="Concurrent judge calls")]
 Sweep = Annotated[bool, typer.Option(help="Also a whole-image pass per image")]
-Rejudge = Annotated[bool, typer.Option(help="Judge again what this judge already did")]
+Rejudge = Annotated[
+    bool, typer.Option(help="Judge again what this judge already judged, swept images included")
+]
+Resweep = Annotated[bool, typer.Option(help="Sweep again the images this judge already swept")]
 MaxUnits = Annotated[int | None, typer.Option(help="Stop after this many review sheets")]
 TargetList = Annotated[Path | None, typer.Option(help="Target list, one brand per line")]
-Threshold = Annotated[float | None, typer.Option(help="Score threshold [0.25]; 0 = highfive's")]
+Threshold = Annotated[
+    list[str] | None,
+    typer.Option(
+        help="Score threshold: <t> for every model kind, or <kind>=<t> (repeat) "
+        "[each kind: its entries' lowest prediction confidence]; 0 = highfive's"
+    ),
+]
 ReportJudge = Annotated[str | None, typer.Option(help="Score against this judge [most verdicts]")]
 Reference = Annotated[str | None, typer.Option(help="Entry to compare against")]
 Target = Annotated[str | None, typer.Option(help="Entry compared with the reference")]
@@ -67,6 +77,20 @@ def given(**values: Any) -> dict[str, Any]:
 def settings_from(runs_dir: Path | None, highfive_dir: Path | None) -> RegressSettings:
     """Regression settings, CLI over env / .env."""
     return RegressSettings(**given(runs_dir=runs_dir, highfive_dir=highfive_dir))
+
+
+def kind_thresholds(suite: Suite, values: list[str]) -> dict[str, float]:
+    """`--threshold` values as thresholds per model kind: a bare number sets every kind the
+    suite's entries use, `<kind>=<t>` one kind (later values win)."""
+    kinds: set[str] = {str(e.spec["model_kind"]) for e in list_entries(suite)}
+    found: dict[str, float] = {}
+    try:
+        for value in values:
+            every: bool = "=" not in value and ":" not in value
+            found |= parse_thresholds([f"{k}={value}" for k in kinds] if every else [value])
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    return found
 
 
 def det_for(settings: RegressSettings, suite: Suite, **overrides: Any) -> DetEvalSettings:
@@ -150,13 +174,15 @@ def review_cmd(
     effort: Effort = None,
     sweep: Sweep = False,
     rejudge: Rejudge = False,
+    resweep: Resweep = False,
     workers: Workers = None,
     max_units: MaxUnits = None,
     target_list: TargetList = None,
     runs_dir: RunsDir = None,
     highfive_dir: HighfiveDir = None,
 ) -> None:
-    """VLM verdict per object of every image; skips what this judge already judged."""
+    """VLM verdict per object of every image; skips what this judge already judged, and
+    images it already swept."""
     settings: RegressSettings = settings_from(runs_dir, highfive_dir)
     configure_logging()
     the_suite: Suite = settings.suite(suite)
@@ -168,7 +194,9 @@ def review_cmd(
         review_workers=workers,
         target_list=target_list,
     )
-    scope = SuiteScope(objects=True, sweep=sweep, rejudge=rejudge, max_units=max_units)
+    scope = SuiteScope(
+        objects=True, sweep=sweep, rejudge=rejudge, resweep=resweep, max_units=max_units
+    )
     echo_usage(det.judge, review(det, the_suite, scope)["usage"])
 
 
@@ -177,13 +205,13 @@ def sweep(
     suite: SuiteName,
     judge: Judge = None,
     effort: Effort = None,
-    rejudge: Rejudge = False,
+    resweep: Resweep = False,
     workers: Workers = None,
     target_list: TargetList = None,
     runs_dir: RunsDir = None,
     highfive_dir: HighfiveDir = None,
 ) -> None:
-    """Whole-image pass per image not yet swept by this judge (all with --rejudge)."""
+    """Whole-image pass per image not yet swept by this judge (all with --resweep)."""
     settings: RegressSettings = settings_from(runs_dir, highfive_dir)
     configure_logging()
     the_suite: Suite = settings.suite(suite)
@@ -195,7 +223,7 @@ def sweep(
         review_workers=workers,
         target_list=target_list,
     )
-    scope = SuiteScope(objects=False, sweep=True, rejudge=rejudge)
+    scope = SuiteScope(objects=False, sweep=True, resweep=resweep)
     echo_usage(det.judge, review(det, the_suite, scope)["usage"])
 
 
@@ -219,8 +247,8 @@ def report(
     settings: RegressSettings = settings_from(runs_dir, highfive_dir)
     configure_logging()
     the_suite: Suite = settings.suite(suite)
-    finish_report(settings, det_for(settings, the_suite, threshold=threshold), the_suite,
-                  judge, reference, target)  # fmt: skip
+    finish_report(settings, det_for(settings, the_suite), the_suite, judge, reference, target,
+                  threshold)  # fmt: skip
 
 
 def finish_report(
@@ -230,13 +258,14 @@ def finish_report(
     judge: str | None,
     reference: str | None,
     target: str | None,
+    thresholds: list[str] | None = None,
 ) -> None:
     """Write and print the report."""
     try:
         result: SuiteReport = suite_report(
             det,
             suite,
-            threshold=det.threshold,
+            kind_thresholds=kind_thresholds(suite, thresholds or []),
             judge=judge,
             reference=reference,
             target=target,
@@ -277,7 +306,6 @@ def run_all(
         judge_effort=effort,
         review_workers=workers,
         target_list=target_list,
-        threshold=threshold,
     )
     try:
         spec = build_spec(settings, preset, {"mlflow_model_uri": mlflow_model_uri})
@@ -286,7 +314,9 @@ def run_all(
         raise typer.BadParameter(str(exc)) from exc
     done: Manifest = predict_and_ingest(settings, det, the_suite, manifest)
     echo_usage(det.judge, review(det, the_suite, SuiteScope(sweep=sweep))["usage"])
-    finish_report(settings, det, the_suite, judge, reference, done.alias if reference else None)
+    finish_report(
+        settings, det, the_suite, judge, reference, done.alias if reference else None, threshold
+    )
 
 
 @app.command()

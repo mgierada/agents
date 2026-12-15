@@ -425,12 +425,19 @@ image. UI: `make ui`, then *Regression*; the same steps run from the CLI.
   verdicts of earlier entries stay valid and only new objects are judged. In the UI an image
   opens in the detection-eval view (run `rg.<suite>.<stem>`), with prev / next over the grid.
 - **Review**: crops of many images share a review sheet; `--sweep` adds one whole-image pass
-  per image. Resumable; spend in `data/regress/<suite>/review/`.
+  per image. An image the judge already swept is left alone: not judged again (`--rejudge`
+  includes it, re-judging judged objects too) and not swept again (`--resweep`). The UI's
+  buttons show how many objects / images they would send. Resumable; spend in
+  `data/regress/<suite>/review/`.
 - **Report**: per entry pickup (recall, top recall, mean rank, labels/img) and pooled judged
   metrics; with `--reference` / `--target`, highfive's per-image status (improved, regressed,
   no_change, no-detection, incorrect). No gates. Score threshold 0 reproduces highfive's pickup.
   Judged recall is relative to every entry's objects, so adding an entry can lower the others'.
 
+- **Thresholds**: one score threshold per model kind (yolov8, rfdetr: their scores differ),
+  starting at the lowest confidence the kind's entries were predicted with. The image view has
+  one slider per model, opened at the suite's values. Both are kept in the URL (`?t=`). CLI:
+  `--threshold 0` (every kind) or `--threshold rfdetr=0.1` (repeat per kind).
 - **Cost**: the Regression page has *Runs* and *Cost* subtabs; a suite's cost counts its suite
   reviews and every single-image judge / sweep. The top-level *Cost* page sums the estimated
   judge spend of every app the UI serves (gallery cleanup, detection eval, regression tests),
@@ -444,7 +451,8 @@ uv run cleanup regress predict --suite submodel_1 --preset rfdetr_db --tag with_
 uv run cleanup regress predict --suite submodel_1 --preset yolov8 \
   --mlflow-model-uri runs:/8baece93d3254f4bbba644c5ec89929d/hf_yolov8_model
 uv run cleanup regress review --suite submodel_1 --judge claude:claude-haiku-5-5 --sweep
-uv run cleanup regress report --suite submodel_1 --reference 8baece93 --target b3a67eb8_with_db
+uv run cleanup regress report --suite submodel_1 --reference 8baece93 --target b3a67eb8_with_db \
+  --threshold yolov8=0.3 --threshold rfdetr=0.1
 uv run cleanup regress run --suite submodel_1 --preset rfdetr_db --mlflow-model-uri ... --reference 8baece93
 uv run cleanup regress entries --suite submodel_1
 uv run cleanup regress ingest --suite submodel_1 --alias <alias>   # finish a crashed ingest

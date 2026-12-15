@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import typer
 from PIL import Image
 from typer.testing import CliRunner
 
@@ -27,7 +28,14 @@ from cleanup.gallery.server import (
     reg_get,
     reg_post,
 )
-from cleanup.regress.api import build_spec, predict_and_ingest, reg_spend, start_entry
+from cleanup.regress.api import (
+    build_spec,
+    predict_and_ingest,
+    reg_plan,
+    reg_spend,
+    start_entry,
+)
+from cleanup.regress.cli import kind_thresholds
 from cleanup.regress.config import ModelSpec, RegressSettings, Suite
 from cleanup.regress.ingest import ingest_entry
 from cleanup.regress.metrics import suite_report
@@ -147,9 +155,10 @@ def add_entry(
     alias: str,
     model_id: str,
     boxes: dict[str, list[Any]],
+    spec: ModelSpec | None = None,
 ) -> Manifest:
     """An entry whose predictions are written as highfive would, then ingested."""
-    spec = ModelSpec(mlflow_model_uri=f"runs:/{model_id}/m")
+    spec = spec or ModelSpec(mlflow_model_uri=f"runs:/{model_id}/m")
     new_entry(settings, suite, alias, spec)
     folder: Path = suite.entry(alias).predictions
     folder.mkdir(parents=True)
@@ -253,7 +262,11 @@ def test_identification_csv_reranks_labels(
         "aaa111.jpg,0,0.9,nascar,nascar,0.2\naaa111.jpg,1,0.6,am_pm,am_pm,1.0\n"
     )
     ingest_entry(det, suite, "rk")
-    row = next(r for r in suite_report(det, suite, threshold=0.0).images if r.stem == "aaa111")
+    row = next(
+        r
+        for r in suite_report(det, suite, kind_thresholds={"yolov8": 0.0}).images
+        if r.stem == "aaa111"
+    )
     assert row.labels["rk"] == ["am_pm", "nascar"]
     assert row.ranks["rk"] == 1
 
@@ -449,7 +462,7 @@ def test_report_pools_counts_and_classifies_images(
     suite: Suite, det: DetEvalSettings, two_entries: Any, fake_judge: None
 ) -> None:
     review_suite(det, suite, SuiteScope())
-    report = suite_report(det, suite, threshold=0.25, reference="a", target="b")
+    report = suite_report(det, suite, {"yolov8": 0.25}, reference="a", target="b")
     pickup = {p.entry: p for p in report.pickup}
     assert (
         pickup["a"].n_recalled == 1
@@ -465,7 +478,7 @@ def test_report_pools_counts_and_classifies_images(
     )
     assert judged["b"].tp == per_image
     with pytest.raises(ValueError, match="no finished entry"):
-        suite_report(det, suite, threshold=0.25, reference="zzz", target="b")
+        suite_report(det, suite, {"yolov8": 0.25}, reference="zzz", target="b")
 
 
 def test_cli_report_writes_files(settings: RegressSettings, suite: Suite, two_entries: Any) -> None:
@@ -489,7 +502,7 @@ def test_api_report_and_suite_image_in_det_view(
     settings: RegressSettings, det: DetEvalSettings, two_entries: Any
 ) -> None:
     reg = RegRegistry(settings=settings, det=DetEvalSettings(runs_dir=det.runs_dir.parent / "d"))
-    report = reg_get(reg, "/api/reg/report", {"suite": "submodel_1", "threshold": "0"})
+    report = reg_get(reg, "/api/reg/report", {"suite": "submodel_1", "thresholds": "yolov8:0"})
     assert report["entries"] == ["a", "b"]
     registry = DetRegistry(settings=reg.det, regress=settings)
     view = det_get(registry, "/api/det/view", {"det_run": "rg.submodel_1.aaa111", "curve": "0"})
@@ -588,7 +601,7 @@ def test_deleting_a_frame_removes_the_image_from_the_suite(
 
     assert list(load_truth(suite)) == ["aaa111", "ccc333_0"]
     assert image_runs(det, suite) == ["aaa111", "ccc333_0"]  # its image run is left out
-    report = suite_report(det, suite, threshold=0.25)
+    report = suite_report(det, suite, {"yolov8": 0.25})
     assert [r.stem for r in report.images] == ["aaa111", "ccc333_0"]
     assert report.pickup[0].n_images == 2
     urls: list[str] = [t.frame_url for t in load_truth(suite).values()]
@@ -606,3 +619,92 @@ def test_entry_needs_a_highfive_checkout(settings: RegressSettings, suite: Suite
     missing: RegressSettings = settings.model_copy(update={"highfive_dir": Path("/nonexistent")})
     with pytest.raises(ValueError, match="no highfive-models checkout"):
         new_entry(missing, suite, "x", ModelSpec(mlflow_model_uri="runs:/x/m"))
+
+
+MODEL_C = "c" * 32
+# An rfdetr-like entry: lower scores for the same finds.
+BOXES_C: dict[str, list[tuple[float, float, float, float, float, str]]] = {
+    "aaa111": [(10, 10, 50, 40, 0.15, "am_pm")],
+    "bbb222": [(10, 10, 50, 40, 0.12, "nascar")],
+    "ccc333_0": [(150, 60, 190, 90, 0.05, "shell")],
+}
+
+
+@pytest.fixture
+def two_kinds(settings: RegressSettings, suite: Suite, det: DetEvalSettings) -> None:
+    """Entry 'a' (yolov8, predicted at 0.3) and 'c' (rfdetr, predicted at 0.05)."""
+    add_entry(settings, suite, det, "a", MODEL_A, BOXES_A)
+    rfdetr = ModelSpec(
+        mlflow_model_uri=f"runs:/{MODEL_C}/m", model_kind="rfdetr", confidence_threshold=0.05
+    )
+    add_entry(settings, suite, det, "c", MODEL_C, BOXES_C, spec=rfdetr)
+
+
+def test_each_model_kind_has_its_own_threshold(
+    suite: Suite, det: DetEvalSettings, two_kinds: None
+) -> None:
+    report = suite_report(det, suite)  # defaults: each kind at its entries' lowest confidence
+    assert report.kind_thresholds == {"yolov8": 0.3, "rfdetr": 0.05}
+    assert report.thresholds == {"a": 0.3, "c": 0.05}
+    assert {p.entry: p.n_recalled for p in report.pickup} == {"a": 1, "c": 3}
+
+    raised = suite_report(det, suite, {"rfdetr": 0.13})
+    assert raised.kind_thresholds == {"yolov8": 0.3, "rfdetr": 0.13}
+    assert {p.entry: p.n_recalled for p in raised.pickup} == {"a": 1, "c": 1}
+    judged = {m.model: m for m in raised.judged}
+    assert (judged["a"].threshold, judged["c"].threshold) == (0.3, 0.13)
+    assert judged["c"].emitted == 1  # only aaa111's 0.15 box is >= 0.13
+
+
+def test_cli_threshold_for_every_kind_or_one(suite: Suite, two_kinds: None) -> None:
+    assert kind_thresholds(suite, ["0"]) == {"yolov8": 0.0, "rfdetr": 0.0}
+    assert kind_thresholds(suite, ["0.2", "rfdetr=0.1"]) == {"yolov8": 0.2, "rfdetr": 0.1}
+    with pytest.raises(typer.BadParameter):
+        kind_thresholds(suite, ["rfdetr=x"])
+
+
+def test_api_report_takes_kind_thresholds(settings: RegressSettings, two_kinds: None) -> None:
+    reg = RegRegistry(settings=settings, det=DetEvalSettings())
+    report = reg_get(reg, "/api/reg/report", {"suite": "submodel_1", "thresholds": "rfdetr:0.13"})
+    assert report["kind_thresholds"] == {"yolov8": 0.3, "rfdetr": 0.13}
+    view = det_get(
+        DetRegistry(settings=reg.det, regress=settings),
+        "/api/det/view",
+        {"det_run": "rg.submodel_1.aaa111", "thresholds": "a:0.3,c:0.13", "curve": "0"},
+    )
+    assert view["report"]["thresholds"] == {"a": 0.3, "c": 0.13}
+
+
+def test_swept_images_are_neither_judged_nor_swept_again_by_default(
+    settings: RegressSettings, suite: Suite, det: DetEvalSettings, fake_judge: None
+) -> None:
+    add_entry(settings, suite, det, "a", MODEL_A, BOXES_A)
+    assert reg_plan(det, suite, rejudge=False, resweep=False) | {"judge": ""} == {
+        "judge": "", "objects": 2, "object_images": 1, "calls": 1, "sweeps": 3, "swept": 0,
+        "swept_by_others": 0, "images": 3,
+    }  # fmt: skip
+    review_suite(det, suite, SuiteScope(objects=False, sweep=True))
+
+    plan_now = reg_plan(det, suite, rejudge=False, resweep=False)
+    assert (plan_now["objects"], plan_now["sweeps"], plan_now["swept"]) == (0, 0, 3)
+    assert review_suite(det, suite, SuiteScope(objects=True, sweep=True)) == {}
+    assert reg_plan(det, suite, rejudge=True, resweep=False)["objects"] == 2
+    assert reg_plan(det, suite, rejudge=True, resweep=False)["sweeps"] == 0  # re-judge alone
+    assert reg_plan(det, suite, rejudge=False, resweep=True)["sweeps"] == 3
+
+
+def test_api_plan_takes_resweep(settings: RegressSettings, two_entries: Any) -> None:
+    reg = RegRegistry(settings=settings, det=DetEvalSettings())
+    plan_now = reg_get(reg, "/api/reg/plan", {"suite": "submodel_1", "resweep": "1"})
+    assert (plan_now["sweeps"], plan_now["images"]) == (3, 3)
+
+
+def test_plan_counts_sweeps_per_judge(
+    settings: RegressSettings, suite: Suite, det: DetEvalSettings, fake_judge: None
+) -> None:
+    """A sweep counts for the judge that made it; others see it as swept by another VLM."""
+    add_entry(settings, suite, det, "a", MODEL_A, BOXES_A)
+    review_suite(det, suite, SuiteScope(objects=False, sweep=True))
+    other: DetEvalSettings = det.model_copy(update={"judge": "ollama:other"})
+    plan_other = reg_plan(other, suite, rejudge=False, resweep=False)
+    assert (plan_other["sweeps"], plan_other["swept"], plan_other["swept_by_others"]) == (3, 0, 3)

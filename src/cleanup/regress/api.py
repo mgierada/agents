@@ -10,7 +10,10 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from cleanup.deteval.config import DetEvalSettings
+from cleanup.deteval.config import DetEvalSettings, DetRunPaths
+from cleanup.deteval.metrics import parse_thresholds
+from cleanup.deteval.review import swept
+from cleanup.gallery import jsonl
 from cleanup.gallery.pricing import SpendSource, run_spend, spend_rows, sub_dirs
 from cleanup.regress.config import SUITE_FILES, ModelSpec, RegressSettings, Suite, load_presets
 from cleanup.regress.ingest import Progress, image_path, ingest_entry
@@ -23,7 +26,7 @@ from cleanup.regress.predict import (
     run_predictions,
     tail,
 )
-from cleanup.regress.review import SuiteScope, review_suite
+from cleanup.regress.review import SuiteScope, image_runs, plan, review_suite, split_tile
 from cleanup.regress.suite import load_truth
 
 SPEND_KIND = "regression"
@@ -71,6 +74,35 @@ def review(det: DetEvalSettings, suite: Suite, scope: SuiteScope) -> dict[str, A
     return {"judge": det.judge, "usage": usage}
 
 
+def reg_plan(det: DetEvalSettings, suite: Suite, rejudge: bool, resweep: bool) -> dict[str, Any]:
+    """What Run judge and Sweep would do now with `det.judge`: objects (and the images they
+    are on) to judge, images to sweep, images it already swept, and images only other judges
+    swept (per judge: a sweep counts for the judge that made it)."""
+    units, sweeps = plan(
+        det, suite, SuiteScope(objects=True, sweep=True, rejudge=rejudge, resweep=resweep)
+    )
+    tiles: list[str] = [tile for unit in units for tile in unit.crop_ids]
+    stems: list[str] = image_runs(det, suite)
+    return {
+        "judge": det.judge,
+        "objects": len(tiles),
+        "object_images": len({split_tile(tile)[0] for tile in tiles}),
+        "calls": len(units),
+        "sweeps": len(sweeps),
+        "swept": sum(swept(det.run_paths(stem), det.judge) for stem in stems),
+        "swept_by_others": sum(
+            not swept(det.run_paths(stem), det.judge) and swept_by_any(det.run_paths(stem))
+            for stem in stems
+        ),
+        "images": len(stems),
+    }
+
+
+def swept_by_any(paths: DetRunPaths) -> bool:
+    """Whether any judge made a successful whole-image pass of the image."""
+    return any("error" not in row for row in jsonl.read(paths.sweep))
+
+
 def reg_config(settings: RegressSettings, det: DetEvalSettings) -> dict[str, Any]:
     """Suites, presets, judges offered and defaults, for the UI's forms."""
     return {
@@ -81,7 +113,6 @@ def reg_config(settings: RegressSettings, det: DetEvalSettings) -> dict[str, Any
         "spec_defaults": ModelSpec(mlflow_model_uri="-").model_dump(exclude={"mlflow_model_uri"}),
         "judges": list(dict.fromkeys([det.judge, *det.ui_judges])),
         "default_judge": det.judge,
-        "default_threshold": det.threshold,
         "highfive_dir": str(settings.highfive_dir),
     }
 
@@ -111,11 +142,12 @@ def reg_report(
     suite: Suite,
     query: dict[str, str],
 ) -> dict[str, Any]:
-    """The suite report for `?threshold=&judge=&reference=&target=`."""
+    """The suite report for `?thresholds=<kind>:<t>,...&judge=&reference=&target=`; a kind
+    not given starts at its entries' lowest prediction confidence."""
     report: SuiteReport = suite_report(
         det,
         suite,
-        threshold=float(query.get("threshold") or det.threshold),
+        kind_thresholds=parse_thresholds([p for p in query.get("thresholds", "").split(",") if p]),
         judge=query.get("judge") or None,
         reference=query.get("reference") or None,
         target=query.get("target") or None,

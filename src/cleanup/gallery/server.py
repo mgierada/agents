@@ -34,6 +34,7 @@ from cleanup.deteval.api import (
 )
 from cleanup.deteval.build import thumbnail_jpeg
 from cleanup.deteval.config import DetEvalSettings
+from cleanup.deteval.metrics import parse_thresholds
 from cleanup.gallery import jsonl
 from cleanup.gallery.brand_stats import brand_stats
 from cleanup.gallery.brands import load_catalog
@@ -52,6 +53,7 @@ from cleanup.regress.api import (
     reg_config,
     reg_entry_log,
     reg_frame,
+    reg_plan,
     reg_report,
     reg_spend,
     reg_spend_sources,
@@ -498,6 +500,7 @@ def det_get(det: DetRegistry, path: str, query: dict[str, str]) -> Any:
             threshold=query_threshold(det, query),
             with_curve=query.get("curve", "1") != "0",
             url_run=name if settings is not det.settings else None,
+            per_model=query_thresholds(query),
         )
     if path == "/api/det/progress":
         return det_progress(settings, run)
@@ -515,6 +518,11 @@ def query_threshold(det: DetRegistry, query: dict[str, str]) -> float:
     except ValueError as exc:
         raise ValueError("threshold must be a number") from exc
     return min(1.0, max(0.0, threshold))
+
+
+def query_thresholds(query: dict[str, str]) -> dict[str, float]:
+    """`?thresholds=<model>:<t>,...`: models' own thresholds; empty when absent."""
+    return parse_thresholds([p for p in query.get("thresholds", "").split(",") if p])
 
 
 def det_post(det: DetRegistry, path: str, query: dict[str, str], body: dict[str, Any]) -> Any:
@@ -589,6 +597,9 @@ def reg_get(reg: RegRegistry, path: str, query: dict[str, str]) -> Any:
         return json.loads(progress.read_text()) if progress.exists() else {"status": "none"}
     if path == "/api/reg/spend":
         return reg_spend(reg.settings, suite)
+    if path == "/api/reg/plan":
+        judged: DetEvalSettings = reg.det_settings(suite, query.get("judge") or None)
+        return reg_plan(judged, suite, query.get("rejudge") == "1", query.get("resweep") == "1")
     raise KeyError(path)
 
 
@@ -603,6 +614,7 @@ def reg_post(reg: RegRegistry, path: str, query: dict[str, str], body: dict[str,
             objects=bool(body.get("objects", True)),
             sweep=bool(body.get("sweep")),
             rejudge=bool(body.get("rejudge")),
+            resweep=bool(body.get("resweep")),
         )
         kind: str = "review" if scope.objects else "sweep"
         return start_job_on(reg.job(suite), kind, lambda _p: reg_review(det, suite, scope))

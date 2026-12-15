@@ -82,7 +82,9 @@ class SuiteReport(BaseModel):
     suite: str
     judge: str | None
     judges: list[str]
-    threshold: float
+    # Score threshold per model kind (yolov8, rfdetr: their scores differ) and so per entry.
+    kind_thresholds: dict[str, float]
+    thresholds: dict[str, float]
     reference: str | None
     target: str | None
     entries: list[str]
@@ -99,8 +101,10 @@ class SuiteReport(BaseModel):
     images: list[ImageRow]
 
 
-# (stem, judge, threshold, mtimes of the run's inputs) -> its evaluation.
-_IMAGE_CACHE: dict[tuple[str, str | None, float, tuple[float, ...]], ImageEval] = {}
+# (stem, judge, threshold per entry, mtimes of the run's inputs) -> its evaluation.
+_IMAGE_CACHE: dict[
+    tuple[str, str | None, tuple[tuple[str, float], ...], tuple[float, ...]], ImageEval
+] = {}
 
 
 def list_entries(suite: Suite) -> list[EntryInfo]:
@@ -144,21 +148,26 @@ def suite_judges(det: DetEvalSettings, suite: Suite) -> list[str]:
 def suite_report(
     det: DetEvalSettings,
     suite: Suite,
-    threshold: float,
+    kind_thresholds: dict[str, float] | None = None,
     judge: str | None = None,
     reference: str | None = None,
     target: str | None = None,
     normalize: bool = False,
 ) -> SuiteReport:
-    """Pickup and judged metrics of every finished entry at `threshold`.
+    """Pickup and judged metrics of every finished entry, each at its model kind's threshold.
 
-    `judge` defaults to the one with most verdicts over the suite. Image status compares
-    `target` with `reference` (both finished entries) as highfive does.
+    A kind missing from `kind_thresholds` starts at the lowest confidence its entries were
+    predicted with (see `default_kind_thresholds`). `judge` defaults to the one with most
+    verdicts over the suite. Image status compares `target` with `reference` (both finished
+    entries) as highfive does.
     """
-    entries: list[str] = done_entries(suite)
+    infos: list[EntryInfo] = [e for e in list_entries(suite) if e.status == "done"]
+    entries: list[str] = [e.alias for e in infos]
     for name in (reference, target):
         if name is not None and name not in entries:
             raise ValueError(f"no finished entry {name!r}; finished: {', '.join(entries)}")
+    kinds: dict[str, float] = default_kind_thresholds(infos) | (kind_thresholds or {})
+    per_entry: dict[str, float] = {e.alias: kinds[entry_kind(e)] for e in infos}
     judges: list[str] = suite_judges(det, suite)
     chosen: str | None = judge or (judges[0] if judges else None)
     truth: dict[str, TruthImage] = load_truth(suite)
@@ -168,16 +177,32 @@ def suite_report(
         image_row(
             image=image,
             labels={
-                a: ordered_labels(labels[a].get(stem, []), threshold, normalize) for a in entries
+                a: ordered_labels(labels[a].get(stem, []), per_entry[a], normalize) for a in entries
             },
             normalize=normalize,
             reference=reference,
             target=target,
-            judged=image_eval(det, stem, chosen, threshold) if stem in runs else None,
+            judged=image_eval(det, stem, chosen, per_entry) if stem in runs else None,
         )
         for stem, image in truth.items()
     ]
-    return summarise(suite, chosen, judges, threshold, reference, target, entries, images)
+    return summarise(suite, chosen, judges, kinds, per_entry, reference, target, images)
+
+
+def entry_kind(entry: EntryInfo) -> str:
+    """The entry's model kind (yolov8, rfdetr)."""
+    return str(entry.spec["model_kind"])
+
+
+def default_kind_thresholds(entries: list[EntryInfo]) -> dict[str, float]:
+    """Per model kind, the lowest confidence its entries were predicted with: no box any of
+    them emitted is hidden until the slider is moved."""
+    kinds: dict[str, float] = {}
+    for entry in entries:
+        confidence: float = float(entry.spec["confidence_threshold"])
+        kind: str = entry_kind(entry)
+        kinds[kind] = min(kinds.get(kind, confidence), confidence)
+    return kinds
 
 
 def image_row(
@@ -209,13 +234,14 @@ def summarise(
     suite: Suite,
     judge: str | None,
     judges: list[str],
-    threshold: float,
+    kind_thresholds: dict[str, float],
+    thresholds: dict[str, float],
     reference: str | None,
     target: str | None,
-    entries: list[str],
     images: list[ImageRow],
 ) -> SuiteReport:
-    """Suite totals from the image rows."""
+    """Suite totals from the image rows; `thresholds` holds each entry's (in entry order)."""
+    entries: list[str] = list(thresholds)
     evals: list[ImageEval] = [row.judged for row in images if row.judged is not None]
     pooled: dict[str, MetricCounts] = {alias: MetricCounts() for alias in entries}
     for ev in evals:
@@ -227,7 +253,8 @@ def summarise(
         suite=suite.name,
         judge=judge,
         judges=judges,
-        threshold=threshold,
+        kind_thresholds=kind_thresholds,
+        thresholds=thresholds,
         reference=reference,
         target=target,
         entries=entries,
@@ -240,18 +267,23 @@ def summarise(
         n_swept=sum(ev.sweep_done for ev in evals),
         pickup=[
             pickup_metrics(
-                alias, threshold, [(set(row.targets), row.labels[alias]) for row in images]
+                alias,
+                thresholds[alias],
+                [(set(row.targets), row.labels[alias]) for row in images],
             )
             for alias in entries
         ],
-        judged=[metrics_from_counts(alias, threshold, pooled[alias]) for alias in entries],
+        judged=[metrics_from_counts(alias, thresholds[alias], pooled[alias]) for alias in entries],
         status_counts={s: statuses.get(s, 0) for s in REGRESSION_STATUSES} if statuses else {},
         images=images,
     )
 
 
-def image_eval(det: DetEvalSettings, stem: str, judge: str | None, threshold: float) -> ImageEval:
-    """One image run scored by `judge` at `threshold`, cached until its files change."""
+def image_eval(
+    det: DetEvalSettings, stem: str, judge: str | None, thresholds: dict[str, float]
+) -> ImageEval:
+    """One image run scored by `judge`, each entry at its own threshold (others, e.g. an
+    unfinished entry's boxes, at the default), cached until its files change."""
     paths = det.run_paths(stem)
     files: tuple[Path, ...] = (
         paths.run_json,
@@ -260,10 +292,17 @@ def image_eval(det: DetEvalSettings, stem: str, judge: str | None, threshold: fl
         paths.sweep_reviews,
     )
     stamp: tuple[float, ...] = tuple(p.stat().st_mtime if p.exists() else 0.0 for p in files)
-    key = (stem, judge, threshold, stamp)
+    key = (stem, judge, tuple(sorted(thresholds.items())), stamp)
     if key not in _IMAGE_CACHE:
         loaded: LoadedRun = load_run(det, stem)
-        report, _, _ = evaluate(loaded, judge, threshold, det.generic_labels, with_curve=False)
+        report, _, _ = evaluate(
+            loaded,
+            judge,
+            det.threshold,
+            det.generic_labels,
+            with_curve=False,
+            per_model=thresholds,
+        )
         _IMAGE_CACHE[key] = to_image_eval(report)
     return _IMAGE_CACHE[key]
 

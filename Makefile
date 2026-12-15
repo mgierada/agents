@@ -102,8 +102,8 @@ regress-predict: ## Regression: run URI with PRESET over SUITE as a new entry (T
 regress-review: ## Regression: VLM verdicts on every image of SUITE (RJUDGE=..., ARGS="--sweep")
 	uv run cleanup regress review --suite $(SUITE) --judge $(RJUDGE) $(ARGS)
 
-regress-report: ## Regression: report of SUITE at THRESHOLD, TGT vs REF
-	uv run cleanup regress report --suite $(SUITE) --threshold $(THRESHOLD) \
+regress-report: ## Regression: report of SUITE, TGT vs REF (RTHR="yolov8=0.3 rfdetr=0.1")
+	uv run cleanup regress report --suite $(SUITE) $(if $(RTHR),$(foreach t,$(RTHR),--threshold $(t)),) \
 		$(if $(REF),--reference $(REF),) $(if $(TGT),--target $(TGT),)
 
 ui: ## UI on http://127.0.0.1:8765: gallery cleanup (GALLERY, RUN), detection eval or regression

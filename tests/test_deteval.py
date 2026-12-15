@@ -38,7 +38,7 @@ from cleanup.deteval.judge import (
     SheetVerdict,
     SweepVerdict,
 )
-from cleanup.deteval.metrics import ModelMetrics, evaluate
+from cleanup.deteval.metrics import ModelMetrics, evaluate, parse_thresholds
 from cleanup.deteval.report import Gates, gate_failures, write_report
 from cleanup.deteval.review import DetReviewScope, judge_object, review_run
 from cleanup.deteval.schema import PredictionFile
@@ -866,3 +866,41 @@ def test_cli_review_prints_spend(settings: DetEvalSettings, inputs: dict[str, Pa
 
     assert result.exit_code == 0, result.output
     assert "spend: this review ~$0.0000 · run ~$0.0000 · all runs ~$0.0000" in result.output
+
+
+def test_each_model_is_scored_at_its_own_threshold(
+    settings: DetEvalSettings, inputs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Per-model thresholds give each model the metrics it has alone at that threshold."""
+    init(settings, inputs)
+    monkeypatch.setattr(det_review, "build_chain", fake_build_chain)
+    review_run(settings, "r1", DetReviewScope())
+    loaded = load_run(settings, "r1")
+
+    mixed, dets, _ = evaluate(loaded, None, 0.1, ("logo",), with_curve=False, per_model={"b": 0.75})
+    at_low, _, _ = evaluate(loaded, None, 0.1, ("logo",), with_curve=False)
+    at_high, _, _ = evaluate(loaded, None, 0.75, ("logo",), with_curve=False)
+
+    by_model = {m.model: m for m in mixed.models}
+    assert by_model["a"] == next(m for m in at_low.models if m.model == "a")
+    assert by_model["b"] == next(m for m in at_high.models if m.model == "b")
+    assert mixed.thresholds == {"a": 0.1, "b": 0.75}
+    assert dets.filter(pl.col("model") == "b")["status"].to_list().count("below") == 2
+
+
+@pytest.mark.parametrize(
+    ("pairs", "expected"),
+    [
+        (["a:0.1", "rf-detr=0.5"], {"a": 0.1, "rf-detr": 0.5}),
+        (["a:2"], {"a": 1.0}),
+        ([], {}),
+    ],
+)
+def test_parse_thresholds(pairs: list[str], expected: dict[str, float]) -> None:
+    assert parse_thresholds(pairs) == expected
+
+
+@pytest.mark.parametrize("bad", ["0.3", ":0.3", "a:x"])
+def test_parse_thresholds_rejects(bad: str) -> None:
+    with pytest.raises(ValueError, match="expected <name>:<number>"):
+        parse_thresholds([bad])

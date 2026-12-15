@@ -166,8 +166,10 @@ def det_view(
     threshold: float,
     with_curve: bool,
     url_run: str | None = None,
+    per_model: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Report plus every object and box with its status at `threshold`, for drawing.
+    """Report plus every object and box with its status at `threshold` (a model's own in
+    `per_model`), for drawing.
 
     `url_run` is the run's name in file URLs when it differs (a regression suite's image).
     """
@@ -178,6 +180,7 @@ def det_view(
         threshold,
         settings.generic_labels,
         with_curve=with_curve,
+        per_model=per_model,
     )
     rows: list[dict[str, Any]] = jsonl.read(loaded.paths.judgements)
     per_judge: dict[str, dict[str, Any]] = {}
