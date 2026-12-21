@@ -7,11 +7,12 @@ lower the others' recall.
 """
 
 from collections import Counter
-from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
 
+from cleanup.deteval.aliases import aliases_stamp, load_brand_aliases
+from cleanup.deteval.api import scored_stamp
 from cleanup.deteval.build import LoadedRun, load_run
 from cleanup.deteval.config import DetEvalSettings
 from cleanup.deteval.metrics import (
@@ -136,11 +137,14 @@ def done_entries(suite: Suite) -> list[str]:
 
 
 def suite_judges(det: DetEvalSettings, suite: Suite) -> list[str]:
-    """Judges with verdicts in any image run, most verdict rows first."""
+    """Judges with verdicts or a successful sweep in any image run, most rows first (a judge
+    that only swept is offered too, so its sweep finds can be reviewed)."""
     counted: Counter[str] = Counter(
         row["judge"]
         for stem in image_runs(det, suite)
-        for row in jsonl.read(det.run_paths(stem).judgements)
+        for path in (det.run_paths(stem).judgements, det.run_paths(stem).sweep)
+        for row in jsonl.read(path)
+        if "error" not in row
     )
     return [judge for judge, _ in counted.most_common()]
 
@@ -285,13 +289,7 @@ def image_eval(
     """One image run scored by `judge`, each entry at its own threshold (others, e.g. an
     unfinished entry's boxes, at the default), cached until its files change."""
     paths = det.run_paths(stem)
-    files: tuple[Path, ...] = (
-        paths.run_json,
-        paths.judgements,
-        paths.sweep,
-        paths.sweep_reviews,
-    )
-    stamp: tuple[float, ...] = tuple(p.stat().st_mtime if p.exists() else 0.0 for p in files)
+    stamp: tuple[float, ...] = (*scored_stamp(paths), aliases_stamp(det.brand_aliases))
     key = (stem, judge, tuple(sorted(thresholds.items())), stamp)
     if key not in _IMAGE_CACHE:
         loaded: LoadedRun = load_run(det, stem)
@@ -302,6 +300,7 @@ def image_eval(
             det.generic_labels,
             with_curve=False,
             per_model=thresholds,
+            aliases=load_brand_aliases(det.brand_aliases),
         )
         _IMAGE_CACHE[key] = to_image_eval(report)
     return _IMAGE_CACHE[key]

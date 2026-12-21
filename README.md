@@ -402,6 +402,21 @@ run, or any spec via "other…"), and **New run…**: type local paths or an ima
 files (copied to `<runs_dir>/_uploads/`, name kept); run name, aliases and the image next to
 the JSONs are filled in from the file names; models can be added and removed.
 
+### Correcting the judge
+
+- **Brand aliases** (`brand_aliases.toml`, tracked): the judge names brands as they appear
+  ("Choice Hotels"), models use target-list labels (`choice_hotels_group`); brands are compared
+  case- and punctuation-blind, which does not bridge that. A line `"Choice Hotels" =
+  "choice_hotels_group"` makes them the same brand in every run and suite. In the image view,
+  an object whose label counts as a wrong brand offers this as one click ("Same brand?").
+- **Sweep find boxes** (image view → click a sweep find): drag the box to move it, a corner to
+  resize it, then Save. Its crop is cut again and coverage is rechecked: a box moved onto a
+  model's box counts as found by that model. Reset returns the VLM's box. Stored in the run's
+  `sweep_boxes.jsonl` (append-only, newest wins).
+- **Your verdict** (per object, image view → object detail): verdict and brand that win over
+  every judge for that object; Clear hands it back. Stored in the run's
+  `verdict_overrides.jsonl` (append-only, newest wins).
+
 ## Regression tests (`cleanup regress`)
 
 Runs a model over a highfive-models regression suite and evaluates it two ways: target-brand

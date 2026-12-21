@@ -23,6 +23,8 @@ class DetEvalSettings(BaseSettings):
     # Optional target list (one brand per line): spelling the judge should use for brands.
     target_list: Path | None = None
     generic_labels: tuple[str, ...] = GENERIC_LABELS
+    # Judge brand names that are the same brand as a model label (see deteval.aliases).
+    brand_aliases: Path = Path("brand_aliases.toml")
     # Drop boxes with a generic label at init: the detector found something but could not
     # identify it, so it does not count as a detection (no crop, no judge call, no score).
     drop_generic: bool = True
@@ -113,6 +115,16 @@ class DetRunPaths:
     def sweep(self) -> Path:
         """Append-only whole-image passes: logos the judge saw outside every box."""
         return self.root / "sweep.jsonl"
+
+    @property
+    def sweep_boxes(self) -> Path:
+        """Append-only human corrections of sweep finds' boxes (newest per find wins)."""
+        return self.root / "sweep_boxes.jsonl"
+
+    @property
+    def overrides(self) -> Path:
+        """Append-only human verdicts per object: win over every judge (newest per object)."""
+        return self.root / "verdict_overrides.jsonl"
 
     @property
     def sweep_reviews(self) -> Path:

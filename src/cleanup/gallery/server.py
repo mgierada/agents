@@ -16,16 +16,19 @@ import polars as pl
 import structlog
 
 from cleanup.deteval.api import (
+    det_alias,
     det_cards,
     det_config,
     det_init,
     det_judge_object,
     det_meta,
+    det_override,
     det_progress,
     det_review,
     det_runs,
     det_spend,
     det_sweep,
+    det_sweep_box,
     det_sweep_crop,
     det_sweep_review,
     det_thumb,
@@ -538,6 +541,12 @@ def det_post(det: DetRegistry, path: str, query: dict[str, str], body: dict[str,
         return start_job_on(job, "review", lambda _p: det_review(settings, run, body))
     if path == "/api/det/sweep_review":
         return det_sweep_review(settings, run, body)
+    if path == "/api/det/override":
+        return det_override(settings, run, body)
+    if path == "/api/det/sweep_box":
+        return det_sweep_box(settings, run, body)
+    if path == "/api/det/alias":
+        return det_alias(settings, body)
     if path == "/api/det/sweep":
         return start_job_on(job, "sweep", lambda _p: det_sweep(settings, run, body))
     raise KeyError(path)

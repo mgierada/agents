@@ -1,0 +1,4 @@
+# Brand aliases: the judge's name for a brand = the model label it is the same brand as.
+# Used by detection eval and regression when comparing brands (case and punctuation
+# ignored). Added from the UI (object detail) or by hand.
+"Choice Hotels" = "choice_hotels_group"

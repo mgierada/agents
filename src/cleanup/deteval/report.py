@@ -18,6 +18,7 @@ from matplotlib.figure import Figure  # noqa: E402
 from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 
 from cleanup.checks.image import open_image  # noqa: E402
+from cleanup.deteval.aliases import load_brand_aliases
 from cleanup.deteval.build import LoadedRun, load_run  # noqa: E402
 from cleanup.deteval.config import DetEvalSettings  # noqa: E402
 from cleanup.deteval.metrics import EvalReport, ModelMetrics, evaluate, sweep_misses  # noqa: E402
@@ -76,7 +77,13 @@ def write_report(
 ) -> tuple[EvalReport, Path]:
     """Evaluate and write report/ (metrics.json, report.md, PNGs); returns (report, dir)."""
     loaded: LoadedRun = load_run(settings, run)
-    report, dets, objs = evaluate(loaded, judge, threshold, settings.generic_labels)
+    report, dets, objs = evaluate(
+        loaded,
+        judge,
+        threshold,
+        settings.generic_labels,
+        aliases=load_brand_aliases(settings.brand_aliases),
+    )
     out: Path = loaded.paths.report_dir
     out.mkdir(parents=True, exist_ok=True)
     (out / "metrics.json").write_text(report.model_dump_json(indent=2))

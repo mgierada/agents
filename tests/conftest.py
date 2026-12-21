@@ -97,3 +97,11 @@ def target_list(tmp_path: Path) -> Path:
     path: Path = tmp_path / "targets.txt"
     path.write_text("acme\nglobex\ninitech\ntoyota\n")
     return path
+
+
+@pytest.fixture(autouse=True)
+def isolated_brand_aliases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Brand aliases in a temp file: tests never read or write the repo's brand_aliases.toml."""
+    path: Path = tmp_path / "brand_aliases.toml"
+    monkeypatch.setenv("CLEANUP_DETEVAL_BRAND_ALIASES", str(path))
+    return path

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import polars as pl
 import pytest
 import typer
 from PIL import Image
@@ -16,6 +17,7 @@ from typer.testing import CliRunner
 import cleanup.deteval.review as det_review
 import cleanup.regress.predict as predict
 from cleanup.cli import app
+from cleanup.deteval.aliases import add_brand_alias
 from cleanup.deteval.build import load_run
 from cleanup.deteval.config import DetEvalSettings
 from cleanup.deteval.metrics import evaluate
@@ -25,6 +27,7 @@ from cleanup.gallery.server import (
     RegRegistry,
     api_cost,
     det_get,
+    det_post,
     reg_file,
     reg_get,
     reg_post,
@@ -728,3 +731,47 @@ def test_predict_runs_under_direnv_when_highfive_has_an_envrc(
     assert predict_command(off, suite, spec, [], Path("/out"))[0] == "uv"
     monkeypatch.setattr(predict.shutil, "which", lambda name: None)  # direnv not installed
     assert predict_command(settings, suite, spec, [], Path("/out"))[0] == "uv"
+
+
+def test_a_judge_that_only_swept_is_the_report_judge_and_its_finds_are_pending(
+    settings: RegressSettings, suite: Suite, det: DetEvalSettings, fake_judge: None
+) -> None:
+    """Regression: the report picked its judge from object verdicts only, so finds of a judge
+    that swept without judging objects never showed as pending review."""
+    add_entry(settings, suite, det, "a", MODEL_A, BOXES_A)
+    review_suite(det, suite, SuiteScope(objects=False, sweep=True))
+    report = suite_report(det, suite)
+    assert report.judge == det.judge
+    pending = {r.stem for r in report.images if r.judged and r.judged.n_sweep_pending}
+    assert pending == {"aaa111", "bbb222", "ccc333_0"}
+
+
+def judged_counts(det: DetEvalSettings, suite: Suite, field: str) -> dict[str, int]:
+    """One judged count per entry, at yolov8 0.25."""
+    return {m.model: getattr(m, field) for m in suite_report(det, suite, {"yolov8": 0.25}).judged}
+
+
+def test_suite_report_follows_overrides_and_aliases_at_once(
+    settings: RegressSettings,
+    suite: Suite,
+    det: DetEvalSettings,
+    two_entries: Any,
+    fake_judge: None,
+    isolated_brand_aliases: Path,
+) -> None:
+    """Cached per-image scores are refreshed when an override or an alias is saved."""
+    review_suite(det, suite, SuiteScope())
+    before: dict[str, int] = judged_counts(det, suite, "tp")
+    detections = load_run(det, "bbb222").detections
+    nascar: str = detections.filter(pl.col("label") == "nascar")["object_id"][0]
+    registry = DetRegistry(settings=DetEvalSettings(), regress=settings)
+    image: dict[str, str] = {"det_run": "rg.submodel_1.bbb222"}
+
+    det_post(registry, "/api/det/override", image, {"object_id": nascar, "verdict": "not_a_logo"})
+    assert judged_counts(det, suite, "tp")["b"] == before["b"] - 1
+
+    renamed = {"object_id": nascar, "verdict": "identified", "brand": "NASCAR Cup"}
+    det_post(registry, "/api/det/override", image, renamed)
+    wrong: int = judged_counts(det, suite, "id_tp")["b"]
+    add_brand_alias(isolated_brand_aliases, "NASCAR Cup", "nascar")
+    assert judged_counts(det, suite, "id_tp")["b"] == wrong + 1

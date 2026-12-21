@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 
 import cleanup.deteval.review as det_review
 from cleanup.cli import app
+from cleanup.deteval.aliases import add_brand_alias, load_brand_aliases
 from cleanup.deteval.api import (
     det_init,
     det_judge_object,
@@ -43,7 +44,14 @@ from cleanup.deteval.report import Gates, gate_failures, write_report
 from cleanup.deteval.review import DetReviewScope, judge_object, review_run
 from cleanup.deteval.schema import PredictionFile
 from cleanup.gallery import jsonl
-from cleanup.gallery.server import DetRegistry, det_file, det_get, det_thumb_file, ui_mode
+from cleanup.gallery.server import (
+    DetRegistry,
+    det_file,
+    det_get,
+    det_post,
+    det_thumb_file,
+    ui_mode,
+)
 from tests.conftest import write_image
 
 WIDTH, HEIGHT = 200, 100
@@ -904,3 +912,105 @@ def test_parse_thresholds(pairs: list[str], expected: dict[str, float]) -> None:
 def test_parse_thresholds_rejects(bad: str) -> None:
     with pytest.raises(ValueError, match="expected <name>:<number>"):
         parse_thresholds([bad])
+
+
+def model_a(det: DetRegistry) -> dict[str, Any]:
+    """Model a's metrics in run r1's view."""
+    view: dict[str, Any] = det_get(det, "/api/det/view", {"det_run": "r1", "curve": "0"})
+    return next(m for m in view["report"]["models"] if m["model"] == "a")
+
+
+def override(det: DetRegistry, body: dict[str, Any]) -> Any:
+    """POST a human verdict on run r1."""
+    return det_post(det, "/api/det/override", {"det_run": "r1"}, body)
+
+
+def test_override_wins_over_the_judge_and_clear_hands_back(
+    settings: DetEvalSettings, inputs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    init(settings, inputs)
+    monkeypatch.setattr(det_review, "build_chain", fake_build_chain)
+    review_run(settings, "r1", DetReviewScope())
+    det = DetRegistry(settings=settings)
+    before: int = model_a(det)["tp"]
+
+    override(det, {"object_id": "o000", "verdict": "not_a_logo"})
+    view = det_get(det, "/api/det/view", {"det_run": "r1", "curve": "0"})
+    o000 = next(o for o in view["objects"] if o["object_id"] == "o000")
+    assert o000["verdict"]["by"] == "you" and o000["verdict"]["verdict"] == "not_a_logo"
+    assert o000["verdicts"]  # the judge's own verdict is still listed
+    assert model_a(det)["tp"] == before - 1
+
+    override(det, {"object_id": "o000", "verdict": "clear"})
+    assert model_a(det)["tp"] == before
+    with pytest.raises(ValueError, match="needs its brand"):
+        override(det, {"object_id": "o000", "verdict": "identified"})
+    with pytest.raises(ValueError, match="unknown object"):
+        override(det, {"object_id": "o999", "verdict": "not_a_logo"})
+
+
+def test_brand_alias_turns_a_wrong_brand_into_a_right_one(
+    settings: DetEvalSettings,
+    inputs: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    isolated_brand_aliases: Path,
+) -> None:
+    """The judge names a brand its own way ('Choice Hotels' vs label 'choice_hotels_group')."""
+    init(settings, inputs)
+    monkeypatch.setattr(det_review, "build_chain", fake_build_chain)
+    review_run(settings, "r1", DetReviewScope())
+    det = DetRegistry(settings=DetEvalSettings(runs_dir=settings.runs_dir))
+    override(det, {"object_id": "o000", "verdict": "identified", "brand": "A.M./P.M. Stores"})
+    assert (model_a(det)["id_tp"], model_a(det)["id_fp_wrong_brand"]) == (0, 1)
+
+    det_post(
+        det, "/api/det/alias", {"det_run": "r1"}, {"brand": "A.M./P.M. Stores", "label": "ampm"}
+    )
+    assert (model_a(det)["id_tp"], model_a(det)["id_fp_wrong_brand"]) == (1, 0)
+    assert "ampm" in isolated_brand_aliases.read_text()
+    with pytest.raises(ValueError, match="already an alias"):
+        add_brand_alias(isolated_brand_aliases, "a.m. p.m. stores", "nascar")
+    with pytest.raises(ValueError, match="already compare equal"):
+        add_brand_alias(isolated_brand_aliases, "AM PM", "ampm")
+    assert load_brand_aliases(isolated_brand_aliases) == {"ampmstores": "ampm"}
+
+
+def sweep_missed(settings: DetEvalSettings) -> int:
+    """Sweep finds of run r1 that count as missed."""
+    return evaluate(load_run(settings, "r1"), None, 0.25, ("logo",))[0].n_sweep_missed
+
+
+def sweep_box(settings: DetEvalSettings, body: dict[str, Any]) -> Any:
+    """POST a sweep find's corrected box on run r1."""
+    return det_post(DetRegistry(settings=settings), "/api/det/sweep_box", {"det_run": "r1"}, body)
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_a_corrected_sweep_box_is_rescored_and_can_be_reset(
+    settings: DetEvalSettings, inputs: dict[str, Path]
+) -> None:
+    init(settings, inputs)
+    det_sweep(settings, "r1", {})
+    find: dict[str, Any] = det_view(settings, "r1", None, 0.25, with_curve=False)["sweep"][0]
+    assert sweep_missed(settings) == 1
+
+    # Onto the sunoco object (150-190, 60-90): a model boxed it, so it is no longer a miss.
+    sweep_box(settings, {"miss_id": find["miss_id"], "x1": 148, "y1": 58, "x2": 192, "y2": 92})
+    assert sweep_missed(settings) == 0
+    sweep_box(settings, {"miss_id": find["miss_id"], "reset": True})
+    assert sweep_missed(settings) == 1
+
+    sweep_box(settings, {"miss_id": find["miss_id"], "x1": 20, "y1": 60, "x2": 300, "y2": 90})
+    moved: dict[str, Any] = det_view(settings, "r1", None, 0.25, with_curve=False)["sweep"][0]
+    assert (moved["x1"], moved["x2"]) == (20, 200)  # clamped to the image
+    assert moved["vlm_box"] == {k: find[k] for k in ("x1", "y1", "x2", "y2")}
+    assert "?v=" in moved["crop"]
+    crop: Path | None = det_file(DetRegistry(settings=settings), moved["crop"].split("?")[0])
+    assert crop is not None
+    with Image.open(crop) as image:
+        assert image.width > 150  # cut from the corrected box, not the VLM's 8 px one
+
+    with pytest.raises(ValueError, match="at least"):
+        sweep_box(settings, {"miss_id": find["miss_id"], "x1": 10, "y1": 10, "x2": 11, "y2": 50})
+    with pytest.raises(ValueError, match="unknown sweep find"):
+        sweep_box(settings, {"miss_id": "sw9_s000", "x1": 0, "y1": 0, "x2": 50, "y2": 50})

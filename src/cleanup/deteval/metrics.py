@@ -171,15 +171,25 @@ def default_judge(rows: list[dict[str, Any]], judges: list[str]) -> str | None:
 
 
 def truth_frame(
-    objects: pl.DataFrame, rows: list[dict[str, Any]], judge: str | None
+    objects: pl.DataFrame,
+    rows: list[dict[str, Any]],
+    judge: str | None,
+    overrides: list[dict[str, Any]] | None = None,
+    aliases: dict[str, str] | None = None,
 ) -> pl.DataFrame:
-    """object_id, verdict, brand, is_logo (null when unjudged): the judge's newest verdicts."""
+    """object_id, verdict, brand, is_logo (null when unjudged): the judge's newest verdicts,
+    a human override (newest per object) winning over them, and a brand the judge named
+    differently from a model label (`aliases`: normalised name -> label) given as that label."""
     latest: dict[str, dict[str, Any]] = jsonl.latest_by(
         [r for r in rows if r["judge"] == judge], "object_id"
-    )
+    ) | active_overrides(overrides or [])
     verdicts = pl.DataFrame(
         [
-            {"object_id": oid, "verdict": r["verdict"], "brand": r.get("brand", "")}
+            {
+                "object_id": oid,
+                "verdict": r["verdict"],
+                "brand": (aliases or {}).get(norm(r.get("brand") or ""), r.get("brand") or ""),
+            }
             for oid, r in latest.items()
         ],
         schema={"object_id": pl.String, "verdict": pl.String, "brand": pl.String},
@@ -193,6 +203,15 @@ def truth_frame(
             .otherwise(pl.col("verdict").is_in(list(LOGO_LABELS)))
         )
     )
+
+
+def active_overrides(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """object_id -> its newest human verdict; a 'clear' row drops an earlier one."""
+    latest: dict[str, dict[str, Any]] = jsonl.latest_by(rows, "object_id")
+    return {oid: r for oid, r in latest.items() if r.get("verdict") != OVERRIDE_CLEAR}
+
+
+OVERRIDE_CLEAR = "clear"
 
 
 def sweep_finds(
@@ -227,12 +246,33 @@ def sweep_rows(loaded: LoadedRun) -> list[dict[str, Any]]:
         (r["object_id"], row_box(r))
         for r in loaded.objects.select("object_id", *BOX_COLUMNS).iter_rows(named=True)
     ]
+    edits: dict[str, dict[str, Any]] = box_edits(jsonl.read(loaded.paths.sweep_boxes))
+
+    def placed(row: int, miss: dict[str, Any], j: int) -> dict[str, Any]:
+        edited: dict[str, Any] = miss | edited_box(miss, edits.get(miss_id(row, miss, j)))
+        return edited | {"covered_by": covering(edited, reps, match_iou)}
+
     return [
-        row | {"missed": [m | {"covered_by": covering(m, reps, match_iou)} for m in row["missed"]]}
+        row | {"missed": [placed(i, m, j) for j, m in enumerate(row["missed"])]}
         if "missed" in row
         else row
-        for row in jsonl.read(loaded.paths.sweep)
+        for i, row in enumerate(jsonl.read(loaded.paths.sweep))
     ]
+
+
+def box_edits(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """miss_id -> its newest box correction; a `reset` row drops an earlier one."""
+    return {k: r for k, r in jsonl.latest_by(rows, "miss_id").items() if not r.get("reset")}
+
+
+def edited_box(miss: dict[str, Any], edit: dict[str, Any] | None) -> dict[str, Any]:
+    """The corrected box and the VLM's original (`vlm_box`), or nothing without an edit."""
+    if edit is None:
+        return {}
+    return {c: edit[c] for c in BOX_COLUMNS} | {
+        "vlm_box": {c: miss[c] for c in BOX_COLUMNS},
+        "box_edited": edit["ts"],
+    }
 
 
 def covering(miss: dict[str, Any], reps: list[tuple[str, Box]], match_iou: float) -> str | None:
@@ -617,15 +657,18 @@ def evaluate(
     generic: tuple[str, ...],
     with_curve: bool = True,
     per_model: dict[str, float] | None = None,
+    aliases: dict[str, str] | None = None,
 ) -> tuple[EvalReport, pl.DataFrame, pl.DataFrame]:
     """Report for `judge` (None: the judge with most verdicts) at `threshold`, plus the
     detection and object statuses behind it (for the UI). `per_model` sets a model's own
-    threshold (e.g. a model whose scores run lower); others use `threshold`."""
+    threshold (e.g. a model whose scores run lower); others use `threshold`. The run's human
+    verdict overrides win over the judge; `aliases` map the judge's brand names to labels."""
     rows: list[dict[str, Any]] = jsonl.read(loaded.paths.judgements)
     sweeps: list[dict[str, Any]] = sweep_rows(loaded)
     judges: list[str] = judges_used(rows + sweeps)
     chosen: str | None = judge or default_judge(rows, judges)
-    truth: pl.DataFrame = truth_frame(loaded.objects, rows, chosen)
+    overrides: list[dict[str, Any]] = jsonl.read(loaded.paths.overrides)
+    truth: pl.DataFrame = truth_frame(loaded.objects, rows, chosen, overrides, aliases)
     reviews: list[dict[str, Any]] = jsonl.read(loaded.paths.sweep_reviews)
     sweep_done, finds = sweep_finds(sweeps, chosen, reviews)
     misses: list[dict[str, Any]] = [f for f in finds if f["review"] != "reject"]

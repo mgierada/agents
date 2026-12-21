@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from cleanup.deteval.aliases import add_brand_alias, aliases_stamp, load_brand_aliases
 from cleanup.deteval.build import (
     Box,
     LoadedRun,
@@ -17,7 +18,14 @@ from cleanup.deteval.build import (
     thumbnail_jpeg,
 )
 from cleanup.deteval.config import DetEvalSettings, DetRunPaths
-from cleanup.deteval.metrics import evaluate, miss_id, sweep_finds, sweep_misses, sweep_rows
+from cleanup.deteval.metrics import (
+    active_overrides,
+    evaluate,
+    miss_id,
+    sweep_finds,
+    sweep_misses,
+    sweep_rows,
+)
 from cleanup.deteval.review import DetReviewScope, judge_object, review_run
 from cleanup.gallery import jsonl
 from cleanup.gallery.pricing import spend_report
@@ -87,16 +95,20 @@ def det_cards(settings: DetEvalSettings, threshold: float) -> list[dict[str, Any
 
 
 def run_card(settings: DetEvalSettings, run: str, threshold: float) -> dict[str, Any]:
-    """One run's card, cached until run.json, judgements, sweep or sweep reviews change."""
+    """One run's card, cached until its scored files (or the brand aliases) change."""
     paths = settings.run_paths(run)
-    stamp: tuple[float, ...] = tuple(
-        p.stat().st_mtime if p.exists() else 0.0
-        for p in (paths.run_json, paths.judgements, paths.sweep, paths.sweep_reviews)
-    )
+    stamp: tuple[float, ...] = (*scored_stamp(paths), aliases_stamp(settings.brand_aliases))
     key: tuple[str, float, tuple[float, ...]] = (run, threshold, stamp)
     if key not in _CARD_CACHE:
         loaded: LoadedRun = load_run(settings, run)
-        report, _, _ = evaluate(loaded, None, threshold, settings.generic_labels, with_curve=False)
+        report, _, _ = evaluate(
+            loaded,
+            None,
+            threshold,
+            settings.generic_labels,
+            with_curve=False,
+            aliases=load_brand_aliases(settings.brand_aliases),
+        )
         _CARD_CACHE[key] = {
             "run": run,
             "created_at": loaded.meta.get("created_at"),
@@ -113,6 +125,106 @@ def run_card(settings: DetEvalSettings, run: str, threshold: float) -> dict[str,
             "thumb": f"/det/{run}/thumb.jpg",
         }
     return _CARD_CACHE[key]
+
+
+def scored_stamp(paths: DetRunPaths) -> tuple[float, ...]:
+    """mtimes of the files a run's scores depend on (0 for a missing one), for caches."""
+    files: tuple[Path, ...] = (
+        paths.run_json,
+        paths.judgements,
+        paths.overrides,
+        paths.sweep,
+        paths.sweep_boxes,
+        paths.sweep_reviews,
+    )
+    return tuple(p.stat().st_mtime if p.exists() else 0.0 for p in files)
+
+
+def det_override(settings: DetEvalSettings, run: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Record a human verdict for one object, winning over every judge:
+    {object_id, verdict: identified | unrecognisable | not_a_logo | clear, brand}.
+
+    Append-only; the newest row per object wins and 'clear' hands the object back to the judge.
+    """
+    loaded: LoadedRun = load_run(settings, run)
+    object_id: str = str(body.get("object_id") or "")
+    if object_id not in set(loaded.objects["object_id"].to_list()):
+        raise ValueError(f"unknown object {object_id!r}")
+    verdict: str = str(body.get("verdict") or "")
+    if verdict not in OVERRIDE_VERDICTS:
+        raise ValueError(f"verdict must be one of {', '.join(OVERRIDE_VERDICTS)}")
+    brand: str = str(body.get("brand") or "").strip()
+    if verdict == "identified" and not brand:
+        raise ValueError("an identified logo needs its brand")
+    row: dict[str, Any] = {
+        "ts": jsonl.now(),
+        "object_id": object_id,
+        "verdict": verdict,
+        "brand": brand if verdict == "identified" else "",
+    }
+    jsonl.append(loaded.paths.overrides, [row])
+    return row
+
+
+def det_sweep_box(settings: DetEvalSettings, run: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Correct a sweep find's box: {miss_id, x1, y1, x2, y2} (pixels, clamped to the image), or
+    {miss_id, reset: true} for the VLM's box again. Append-only; the newest row wins. Coverage
+    by the models' objects is recomputed with the new box, and its crop is cut again."""
+    loaded: LoadedRun = load_run(settings, run)
+    wanted: str = str(body.get("miss_id") or "")
+    known: set[str] = {
+        miss_id(i, m, j)
+        for i, r in enumerate(jsonl.read(loaded.paths.sweep))
+        for j, m in enumerate(r.get("missed", []))
+    }
+    if wanted not in known:
+        raise ValueError(f"unknown sweep find {wanted!r}")
+    row: dict[str, Any] = {"ts": jsonl.now(), "miss_id": wanted}
+    if body.get("reset"):
+        row["reset"] = True
+    else:
+        row |= clamped_box(body, width=loaded.meta["width"], height=loaded.meta["height"])
+    jsonl.append(loaded.paths.sweep_boxes, [row])
+    loaded.paths.crops.joinpath(f"{SWEEP_CROP_PREFIX}{wanted}.jpg").unlink(missing_ok=True)
+    return row
+
+
+MIN_BOX_PX = 4
+
+
+def clamped_box(body: dict[str, Any], width: int, height: int) -> dict[str, float]:
+    """x1 < x2, y1 < y2 inside the image, at least MIN_BOX_PX a side; ValueError otherwise."""
+    try:
+        xs: list[float] = sorted(min(float(width), max(0.0, float(body[k]))) for k in ("x1", "x2"))
+        ys: list[float] = sorted(min(float(height), max(0.0, float(body[k]))) for k in ("y1", "y2"))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("the box needs numeric x1, y1, x2, y2") from exc
+    if xs[1] - xs[0] < MIN_BOX_PX or ys[1] - ys[0] < MIN_BOX_PX:
+        raise ValueError(f"the box must be at least {MIN_BOX_PX}×{MIN_BOX_PX} px inside the image")
+    return {
+        "x1": round(xs[0], 1),
+        "y1": round(ys[0], 1),
+        "x2": round(xs[1], 1),
+        "y2": round(ys[1], 1),
+    }
+
+
+def det_alias(settings: DetEvalSettings, body: dict[str, Any]) -> dict[str, Any]:
+    """Save `brand` (a judge's name) as the same brand as model label `label`, everywhere."""
+    aliases: dict[str, str] = add_brand_alias(
+        settings.brand_aliases, str(body.get("brand") or ""), str(body.get("label") or "")
+    )
+    return {"path": str(settings.brand_aliases), "aliases": len(aliases)}
+
+
+def human_verdict(override: dict[str, Any] | None) -> dict[str, Any] | None:
+    """An override in the shape of a judge's verdict (`by: you`), None without one."""
+    if override is None:
+        return None
+    return verdict_fields(override) | {"confidence": "you", "visible_text": "", "by": "you"}
+
+
+OVERRIDE_VERDICTS: tuple[str, ...] = ("identified", "unrecognisable", "not_a_logo", "clear")
 
 
 def det_thumb(settings: DetEvalSettings, run: str) -> bytes:
@@ -181,6 +293,7 @@ def det_view(
         settings.generic_labels,
         with_curve=with_curve,
         per_model=per_model,
+        aliases=load_brand_aliases(settings.brand_aliases),
     )
     rows: list[dict[str, Any]] = jsonl.read(loaded.paths.judgements)
     per_judge: dict[str, dict[str, Any]] = {}
@@ -189,12 +302,16 @@ def det_view(
     statuses: dict[str, dict[str, str]] = {}
     for oid, model, status in objs.iter_rows():
         statuses.setdefault(oid, {})[model] = status
+    overrides: dict[str, dict[str, Any]] = active_overrides(jsonl.read(loaded.paths.overrides))
     objects: list[dict[str, Any]] = [
         row
         | {
+            "override": overrides.get(row["object_id"]),
             "statuses": statuses.get(row["object_id"], {}),
             "verdicts": per_judge.get(row["object_id"], {}),
-            "verdict": per_judge.get(row["object_id"], {}).get(report.judge or ""),
+            # What the metrics use: your override, else the ground-truth judge's verdict.
+            "verdict": human_verdict(overrides.get(row["object_id"]))
+            or per_judge.get(row["object_id"], {}).get(report.judge or ""),
         }
         for row in loaded.objects.to_dicts()
     ]
@@ -217,7 +334,10 @@ def det_view(
             "id_status",
             "brand",
         ).to_dicts(),
-        "sweep": [f | {"crop": sweep_crop_url(url_run or run, f["miss_id"])} for f in finds],
+        "sweep": [
+            f | {"crop": sweep_crop_url(url_run or run, f["miss_id"], f.get("box_edited"))}
+            for f in finds
+        ],
         "image": f"/det/{url_run or run}/{loaded.meta['image_file']}",
     }
 
@@ -227,16 +347,18 @@ def run_sweep_finds(loaded: LoadedRun, judge: str | None) -> tuple[bool, list[di
     return sweep_finds(sweep_rows(loaded), judge, jsonl.read(loaded.paths.sweep_reviews))
 
 
-def sweep_crop_url(run: str, miss_id: str) -> str:
-    """Where the UI loads a find's crop (cut on first request)."""
-    return f"/det/{run}/crops/{SWEEP_CROP_PREFIX}{miss_id}.jpg"
+def sweep_crop_url(run: str, miss_id: str, edited: str | None = None) -> str:
+    """Where the UI loads a find's crop (cut on first request); a corrected box gets a new URL
+    so the browser does not show the old crop."""
+    version: str = f"?v={edited}" if edited else ""
+    return f"/det/{run}/crops/{SWEEP_CROP_PREFIX}{miss_id}.jpg{version}"
 
 
 def det_sweep_crop(settings: DetEvalSettings, run: str, name: str) -> Path | None:
     """`crops/sweep_<miss_id>.jpg` for any find of any judge's sweep; None if no such find."""
     target: str = name.removeprefix(SWEEP_CROP_PREFIX).removesuffix(".jpg")
     loaded: LoadedRun = load_run(settings, run)
-    for row_index, row in enumerate(jsonl.read(loaded.paths.sweep)):
+    for row_index, row in enumerate(sweep_rows(loaded)):  # boxes as corrected by a human
         for j, miss in enumerate(row.get("missed", [])):
             if miss_id(row_index, miss, j) == target:
                 box = Box(miss["x1"], miss["y1"], miss["x2"], miss["y2"])
