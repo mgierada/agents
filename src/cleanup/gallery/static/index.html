@@ -463,11 +463,19 @@
     .det-bar select { max-width: 240px; min-width: 0; text-overflow: ellipsis; }
     .det-bar #d-judge { max-width: 190px; }
     .det-bar #d-vlm-other { width: 220px; }
-    /* Detection, then identification below it; within each, one column per model side by side
-       (stacked on narrow screens). Bar widths share one scale per section. */
+    /* Detection on the left, identification on the right, one row per model (same order), each
+       bar the full width of its card. Narrow screens: detection, then identification below. */
     .det-outcome { margin-top: 14px; }
     .det-outcome h4 { margin: 0 0 2px; }
-    .det-bars { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 10px 28px; }
+    .det-bars { display: grid; grid-template-columns: 1fr; gap: 10px; }
+    @media (min-width: 900px) {
+      .det-outcomes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 28px; margin-top: 14px; }
+      .det-outcomes .det-outcome, .det-outcomes .det-bars { display: contents; }
+      .det-outcomes .det-head { grid-row: 1; align-self: end; }
+      .det-col1 .det-head, .det-col1 .det-bars > div { grid-column: 1; }
+      .det-col2 .det-head, .det-col2 .det-bars > div { grid-column: 2; }
+      .det-outcomes .det-bars > div { grid-row: var(--row); }
+    }
     .det-bars > div { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; min-width: 0; }
     .det-bars .stack { margin: 6px 0 4px; }
     .det-bars .lbl { font-family: ui-monospace, monospace; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -487,6 +495,10 @@
     .det-curve h4 { margin: 0 0 4px; font-family: ui-monospace, monospace; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .det-curve svg { width: 100%; height: auto; display: block; }
     th.sortable { cursor: pointer; user-select: none; }
+    td.grip { cursor: grab; color: var(--muted); width: 14px; padding-right: 0; user-select: none; }
+    tr.drop-above td { box-shadow: inset 0 2px 0 var(--accent); }
+    tr.drop-below td { box-shadow: inset 0 -2px 0 var(--accent); }
+    tr.dragging td { opacity: 0.4; }
     .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
     .seg label { padding: 2px 10px; cursor: pointer; gap: 0; }
     .seg input { position: absolute; opacity: 0; pointer-events: none; }
@@ -780,20 +792,28 @@
         <h3>Outcomes per model</h3>
         <div class="tiles" id="d-tiles"></div>
         <p class="help">Click a bar segment to show exactly those boxes on the image.</p>
-        <div class="det-outcome">
+        <div class="det-outcomes">
+        <div class="det-outcome det-col1">
+          <div class="det-head">
           <h4>Detection: did the model find a logo?</h4>
           <p class="help" id="d-counts-help"></p>
           <div class="legend" id="d-st-legend"></div>
+          </div>
           <div class="det-bars" id="d-counts"></div>
         </div>
-        <div class="det-outcome">
+        <div class="det-outcome det-col2">
+          <div class="det-head">
           <h4>Identification: is the detected logo's brand right?</h4>
-          <p class="help">Detected logos only (detection TP), by the label of the model's top box. TP: right brand ·
+          <p class="help">Logos the model detected (detection TP), by the label of its top box, then the identified logos it missed. TP: right brand ·
             FP wrong brand: another brand · FP unverified: a brand named on a logo the judge found unrecognisable ·
-            FN: generic label on an identified logo · TN: generic label on an unrecognisable logo.
-            Recall = TP / identified logos the model detected; end-to-end recall = TP / every logo the judge identified.</p>
+            FN: generic label on an identified logo · TN: generic label on an unrecognisable logo ·
+            not detected (grey): logos the judge identified that the model did not box, so it never named them.
+            Recall = TP / identified logos the model detected; end-to-end recall = TP / every logo the judge identified
+            (TP share of the green, orange, blue and grey parts).</p>
           <div class="legend" id="d-id-legend"></div>
+          </div>
           <div class="det-bars" id="d-id-counts"></div>
+        </div>
         </div>
       </div>
 
@@ -1015,6 +1035,10 @@
     const ID_HINTS = {tp: "label names the brand the judge identified", fp_wrong_brand: "label names another brand",
       fp_unrecognisable: "label names a brand, judge found the logo unrecognisable", fn: "generic label on a logo the judge identified",
       tn: "generic label on an unrecognisable logo: no claim"};
+    // Identification bar: identified logos the model has no box >= t on (not in ID_NAMES: no box).
+    const ID_MISSED = {key: "not_detected", name: "not detected", color: "color-mix(in srgb, var(--muted) 45%, transparent)",
+      hint: "logos the judge identified (incl. branded sweep finds) that this model did not box at its threshold"};
+    const idMissed = (m, r) => Math.max(0, r.n_identified - (m.id_tp + m.id_fp_wrong_brand + m.id_fn));
     const idChip = (s) => s ? ` <span class="help" title="${dEsc(ID_HINTS[s])}">ID ${dEsc(ID_NAMES[s])}</span>` : "";
     // Metric definitions: one source for every ⓘ tooltip (run cards, model panel, run detail, curves).
     const METRIC_HELP = {
@@ -1119,6 +1143,31 @@
     // Sortable table: click a header to sort (again to flip). The order is kept per table across
     // re-renders (threshold changes). data-i stays the row's index in `rows`, so onRow and
     // row highlighting work whatever the order.
+    // Drag & drop of a table's rows (`shown`: rows in display order); `onMove(rowsInNewOrder)`.
+    function dragRows(el, shown, onMove) {
+      const trs = [...el.querySelectorAll("tr[data-i]")];
+      let from = -1;
+      const clear = () => trs.forEach((tr) => tr.classList.remove("drop-above", "drop-below", "dragging"));
+      trs.forEach((tr, i) => {
+        tr.ondragstart = (e) => {from = i; tr.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", String(i));};
+        tr.ondragend = () => {from = -1; clear();};
+        tr.ondragover = (e) => {
+          if (from < 0) return;
+          e.preventDefault();
+          const below = e.offsetY > tr.offsetHeight / 2;
+          clear(); trs[from].classList.add("dragging"); tr.classList.add(below ? "drop-below" : "drop-above");
+        };
+        tr.ondrop = (e) => {
+          if (from < 0) return;
+          e.preventDefault();
+          const below = e.offsetY > tr.offsetHeight / 2, next = [...shown], [row] = next.splice(from, 1);
+          next.splice(i + (below ? 1 : 0) - (from < i ? 1 : 0), 0, row);
+          from = -1; clear();
+          onMove(next);
+        };
+      });
+    }
+
     // `cols` with a header tooltip from `help` (by column key) where the column has none.
     const tipped = (cols, help) => cols.map((c) => {
       const col = typeof c === "string" ? {key: c, label: c} : c;
@@ -1186,7 +1235,9 @@
       cache_write: "USD per 1M input tokens written to the prompt cache (5-minute rate).",
     };
 
-    function detTable(el, rows, cols, onRow = null) {
+    // `reorder(rowsInNewOrder)`: rows get a grip to drag them into a manual order; a header click
+    // sorts, a second flips it, a third goes back to the manual order.
+    function detTable(el, rows, cols, onRow = null, reorder = null) {
       if (!rows.length) {el.innerHTML = "<tr><td class='help'>Nothing yet.</td></tr>"; return;}
       const keyOf = (c) => c.key || c;
       const num = (k) => rows.every((r) => r[k] == null || typeof r[k] === "number");
@@ -1202,22 +1253,29 @@
         };
         order.sort((i, j) => cmp(rows[i][sort.key], rows[j][sort.key]) || i - j);
       }
-      el.innerHTML = `<tr>${cols.map((c) => {
+      const grip = reorder ? `<th title="Drag a row by its grip to reorder"></th>` : "";
+      el.innerHTML = `<tr>${grip}${cols.map((c) => {
         const k = keyOf(c), on = sort?.key === k;
         const tip = c.tip ? ` data-help="${dEsc(c.tip)}"` : "";  // instant tooltip on hover (see help-tip)
         return `<th data-k="${dEsc(k)}"${tip} class="sortable ${num(k) ? "num" : ""} ${on ? "sorted" : ""}">${dEsc(c.label || c)}` +
           (on ? `<span class="arrow">${sort.asc ? "▲" : "▼"}</span>` : "") + "</th>";
       }).join("")}</tr>` +
-        order.map((i) => `<tr data-i="${i}">${cols.map((c) => {
+        order.map((i) => `<tr data-i="${i}"${reorder ? ' draggable="true"' : ""}>${reorder ? `<td class="grip" title="Drag to reorder">⋮⋮</td>` : ""}${cols.map((c) => {
           const k = keyOf(c), v = rows[i][k];
           const html = c.html ? c.html(rows[i]) : (typeof v === "number" && !Number.isInteger(v) ? v.toFixed(3) : dEsc(v));
           return `<td class="${num(k) ? "num" : ""}">${html}</td>`;
         }).join("")}</tr>`).join("");
       el.querySelectorAll("th[data-k]").forEach((th) => th.onclick = () => {
-        const k = th.dataset.k, prev = DET.sorts[el.id];
-        // First click: numbers high-to-low, text A-Z; next click flips.
-        DET.sorts[el.id] = {key: k, asc: prev?.key === k ? !prev.asc : !num(k)};
-        detTable(el, rows, cols, onRow);
+        const k = th.dataset.k, prev = DET.sorts[el.id], first = !num(k);
+        // First click: numbers high-to-low, text A-Z; next click flips; with a manual order,
+        // a third click goes back to it.
+        DET.sorts[el.id] = prev?.key !== k ? {key: k, asc: first}
+          : reorder && prev.asc !== first ? null : {key: k, asc: !prev.asc};
+        detTable(el, rows, cols, onRow, reorder);
+      });
+      if (reorder) dragRows(el, order.map((i) => rows[i]), (moved) => {
+        DET.sorts[el.id] = null;  // the order shown, with the move, becomes the manual order
+        reorder(moved);
       });
       if (onRow) el.querySelectorAll("tr[data-i]").forEach((tr) => tr.onclick = () => onRow(rows[Number(tr.dataset.i)]));
       if (el.id === "d-objects" && DET.sel) highlightObjectRow();
@@ -1544,6 +1602,17 @@
           const what = vd == null ? "not judged" : (vd === "identified" ? o.verdict.brand : vd);
           boxes.push({...o, color: `var(--st-${st})`, dash: "",
             tag: `${o.object_id} ${what}`, title: `${o.object_id}: ${what}\ncandidates: ${o.candidates.join(", ")}`, oid: o.object_id});
+        }
+      } else if (boxMode() === "id" && f?.key === ID_MISSED.key) {
+        // Identified logos this model did not box: its FN objects the judge named, and branded
+        // sweep finds (logos outside every box).
+        for (const o of v.objects.filter((o) => o.statuses[show] === "fn" && o.verdict?.verdict === "identified")) {
+          boxes.push({...o, color: ID_MISSED.color, dash: `${sw * 3} ${sw * 2}`, tag: `not detected ${o.verdict.brand}`,
+            title: `${o.object_id}: ${o.verdict.brand}, identified by the judge; ${show} has no box ≥ ${modelThr(show).toFixed(2)} on it`, oid: o.object_id});
+        }
+        for (const sf of v.sweep.filter((x) => x.brand && x.review !== "reject")) {
+          boxes.push({...sf, color: ID_MISSED.color, dash: `${sw} ${sw}`, tag: `not detected (sweep) ${sf.brand}`,
+            title: `${sf.brand}: found by the sweep outside every model's box`, oid: `sweep:${sf.miss_id}`});
         }
       } else if (boxMode() === "id") {
         // Identification: the model's detection-TP boxes only, coloured by whether the label names
@@ -1908,8 +1977,13 @@
         note: (m) => s === "fp" && m.fp_duplicate ? ` (${m.fp_duplicate} duplicate)` : s === "fn" && m.fn_sweep ? ` (${m.fn_sweep} from sweep)` : ""})),
         (m) => m.unjudged ? ` · ${m.unjudged} not judged` : "");
       const I = Object.keys(ID_NAMES);
-      D$("d-id-legend").innerHTML = I.map((s) => `<span title="${dEsc(ID_HINTS[s])}"><i style="background:var(${ID_VARS[s]})"></i>${ID_NAMES[s]}</span>`).join("");
-      stackRows(D$("d-id-counts"), "id", r.models, I.map((s) => ({key: s, field: `id_${s}`, name: ID_NAMES[s], color: `var(${ID_VARS[s]})`, note: () => ""})), () => "");
+      D$("d-id-legend").innerHTML = I.map((s) => `<span title="${dEsc(ID_HINTS[s])}"><i style="background:var(${ID_VARS[s]})"></i>${ID_NAMES[s]}</span>`).join("") +
+        `<span title="${dEsc(ID_MISSED.hint)}"><i style="background:${ID_MISSED.color}"></i>${ID_MISSED.name}</span>`;
+      const idModels = r.models.map((m) => ({...m, id_not_detected: idMissed(m, r)}));
+      stackRows(D$("d-id-counts"), "id", idModels, [
+        ...I.map((s) => ({key: s, field: `id_${s}`, name: ID_NAMES[s], color: `var(${ID_VARS[s]})`, note: () => ""})),
+        {key: ID_MISSED.key, field: "id_not_detected", name: ID_MISSED.name, color: ID_MISSED.color, note: () => ` of ${r.n_identified} identified`},
+      ], () => "");
       renderCurve();
       detTable(D$("d-labels"), r.labels, tipped(["model", "label", "emitted", "tp", "fp", {key: "fp_share", label: "FP share", html: (x) => dPct(x.fp_share)}, {key: "id_tp", label: "ID TP"}, {key: "id_fp", label: "ID FP"}], LABEL_HELP));
       detTable(D$("d-confusion"), r.confusion, tipped(["model", "label", {key: "judged", label: "judge saw"}, "n"], CONFUSION_HELP));
@@ -1932,7 +2006,6 @@
     // series: [{key, field, name, color, note(m)}]; a segment click filters the image to it.
     function stackRows(el, kind, models, series, extra) {
       const total = (m) => series.reduce((a, s) => a + m[s.field], 0);
-      const most = Math.max(1, ...models.map(total));
       const f = DET.filter;
       el.innerHTML = models.map((m) => {
         const segs = series.filter((s) => m[s.field]).map((s) => {
@@ -1940,8 +2013,9 @@
           return `<span class="${on ? "on" : ""}" data-model="${dEsc(m.model)}" data-key="${s.key}" data-name="${dEsc(s.name)}" style="flex:${m[s.field]};background:${s.color}" ` +
             `title="${dEsc(m.model)} · ${dEsc(s.name)}: ${m[s.field]}${s.note(m)} (click: show on the image)"></span>`;
         }).join("");
-        return `<div><div class="lbl" title="${dEsc(m.model)}">${dEsc(m.model)}</div>` +
-          (total(m) ? `<div class="stack" style="width:${100 * total(m) / most}%">${segs}</div>`
+        // grid-row: a model's detection and identification cards share a row (wide screens).
+        return `<div style="--row:${models.indexOf(m) + 2}"><div class="lbl" title="${dEsc(m.model)}">${dEsc(m.model)}</div>` +
+          (total(m) ? `<div class="stack">${segs}</div>`
             : `<p class="help" style="margin:6px 0 4px">nothing to score${kind === "id" ? ": no detected logos" : ""}</p>`) +
           `<div class="val">${series.map((s) => `${dEsc(s.name)} ${m[s.field]}`).join(" · ")}${extra(m)}</div></div>`;
       }).join("");
@@ -2909,6 +2983,22 @@
       j_unjudged: "Objects this entry's counts cannot use yet: the judge has not judged them. Run judge to include them.",
     };
 
+    // Manual order of the metrics table's entries, per suite, in this browser only.
+    const ENTRY_ORDER_KEY = () => `cleanup.reg.entryOrder.${REG.suite}`;
+    function regEntryOrder() {
+      try {return JSON.parse(localStorage.getItem(ENTRY_ORDER_KEY()) || "[]");} catch {return [];}
+    }
+    function saveRegEntryOrder(entries) {
+      try {localStorage.setItem(ENTRY_ORDER_KEY(), JSON.stringify(entries));} catch {/* private mode: order lasts the page */}
+      REG.entryOrder = entries;
+    }
+    // Rows by `order` (entries not in it keep their report order, after the ordered ones).
+    function inManualOrder(rows, order) {
+      const known = order.length ? order : REG.entryOrder || [];
+      const rank = (row) => {const i = known.indexOf(row.entry); return i < 0 ? known.length : i;};
+      return rows.map((row, i) => [row, i]).sort(([a, i], [b, j]) => rank(a) - rank(b) || i - j).map(([row]) => row);
+    }
+
     function renderRegMetrics() {
       const r = REG.report;
       const tile = (k, v, sub = "") => `<div class="tile"><div class="k">${dEsc(k)}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`;
@@ -2916,7 +3006,8 @@
         tile("images", r.n_images, `${r.entries.length} finished entr${r.entries.length === 1 ? "y" : "ies"}`) +
         tile("objects judged", `${r.n_judged}/${r.n_objects}`, `judge: ${dEsc(r.judge || "none yet")}`) +
         tile("images swept", `${r.n_swept}/${r.n_images}`, `${r.n_sweep_missed} missed logos · ${r.n_sweep_pending} to review`);
-      const rows = r.entries.map((entry, i) => ({entry, ...prefixed(r.pickup[i], "p_"), ...prefixed(r.judged[i], "j_")}));
+      const byEntry = r.entries.map((entry, i) => ({entry, ...prefixed(r.pickup[i], "p_"), ...prefixed(r.judged[i], "j_")}));
+      const rows = inManualOrder(byEntry, regEntryOrder());
       const pct = (k) => ({key: k, label: k, html: (row) => dPct(row[k])});
       // A detection count with its share of the entry's TP + FP + FN + TN.
       const outcomes = (row) => row.j_tp + row.j_fp + row.j_fn + row.j_tn;
@@ -2938,7 +3029,7 @@
         judged("j_id_recall", "ID R", METRIC_HELP.id_recall),
         judged("j_e2e_recall", "e2e R", METRIC_HELP.e2e_recall),
         {key: "j_unjudged", label: "unjudged", tip: REG_METRIC_HELP.j_unjudged},
-      ]);
+      ], null, (moved) => {saveRegEntryOrder(moved.map((row) => row.entry)); renderRegMetrics();});
     }
 
     const prefixed = (obj, prefix) => Object.fromEntries(Object.entries(obj || {}).map(([k, v]) => [prefix + k, v]));
