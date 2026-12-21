@@ -441,6 +441,9 @@
     .det-stage rect:hover { fill: rgba(255, 255, 255, 0.12); }
     .det-stage text { pointer-events: none; font-family: system-ui, sans-serif; }
     .det-stage rect[data-h="move"] { cursor: move; }
+    .d-targets { margin: 8px 0 2px; font-size: 15px; }
+    .d-targets .target { display: inline-block; padding: 1px 10px; margin-right: 4px; border-radius: 12px;
+      background: color-mix(in srgb, var(--accent) 22%, transparent); border: 1px solid var(--accent); font-family: ui-monospace, monospace; }
     .det-stage rect.handle { fill: var(--panel); stroke: var(--st-fn); }
     .det-stage rect.handle[data-h="nw"], .det-stage rect.handle[data-h="se"] { cursor: nwse-resize; }
     .det-stage rect.handle[data-h="ne"], .det-stage rect.handle[data-h="sw"] { cursor: nesw-resize; }
@@ -778,6 +781,7 @@
     </div>
     <div id="d-progress" class="bar help hidden"></div>
     <main>
+      <p class="d-targets hidden" id="d-targets" title="Ground truth of the regression suite: the brand(s) this image must show"></p>
       <p class="help" id="d-summary"></p>
       <div class="det-layout">
         <div>
@@ -1572,6 +1576,10 @@
       const r = DET.view.report, m = DET.meta;
       const sweep = r.sweep_done ? `${r.n_sweep_missed} logo(s) outside every box` +
         (r.n_sweep_rejected ? ` (${r.n_sweep_rejected} rejected by you)` : "") : "not run";
+      const targets = DET.view.targets;  // suite images: the brands the image must show (ground truth)
+      D$("d-targets").classList.toggle("hidden", targets == null);
+      D$("d-targets").innerHTML = targets == null ? "" : `Target brand${targets.length === 1 ? "" : "s"}: ` +
+        (targets.length ? targets.map((t) => `<b class="target">${dEsc(t)}</b>`).join(" ") : "<span class=\"help\">none (image no longer in the suite)</span>");
       D$("d-summary").innerHTML = `<b>${dEsc(r.run)}</b> · ${m.width}×${m.height} · ${r.n_objects} objects from ${m.n_detections} boxes · ` +
         `judge <b>${dEsc(r.judge || "none yet")}</b>: ${r.n_judged}/${r.n_objects} judged · sweep: ${dEsc(sweep)}` +
         (r.n_sweep_pending ? ` · <a href="#" id="d-sweep-next" class="err" title="Sweep finds count as FN until you reject them. Click to review the next one">` +

@@ -775,3 +775,14 @@ def test_suite_report_follows_overrides_and_aliases_at_once(
     wrong: int = judged_counts(det, suite, "id_tp")["b"]
     add_brand_alias(isolated_brand_aliases, "NASCAR Cup", "nascar")
     assert judged_counts(det, suite, "id_tp")["b"] == wrong + 1
+
+
+def test_image_view_of_a_suite_image_names_its_target_brands(
+    settings: RegressSettings, det: DetEvalSettings, two_entries: Any
+) -> None:
+    registry = DetRegistry(
+        settings=DetEvalSettings(runs_dir=det.runs_dir.parent / "d"), regress=settings
+    )
+    view = det_get(registry, "/api/det/view", {"det_run": "rg.submodel_1.aaa111", "curve": "0"})
+    assert view["targets"] == ["am_pm"]
+    assert registry.targets("plain_run") is None  # a detection-eval run has no ground truth

@@ -67,6 +67,7 @@ from cleanup.regress.api import review as reg_review
 from cleanup.regress.config import RegressSettings, Suite
 from cleanup.regress.predict import stop
 from cleanup.regress.review import SuiteScope
+from cleanup.regress.suite import TruthImage, load_truth
 
 log = structlog.get_logger()
 
@@ -477,6 +478,16 @@ class DetRegistry:
             raise ValueError(f"unknown detection-eval run {name!r}")
         return settings, run
 
+    def targets(self, name: str | None) -> list[str] | None:
+        """Ground-truth target brands of a suite image (`rg.<suite>.<stem>`); None otherwise.
+
+        Empty when the image is no longer in the suite (its frame was deleted)."""
+        if self.regress is None or not (name or "").startswith(REG_RUN_PREFIX):
+            return None
+        suite_name, _, stem = (name or "").removeprefix(REG_RUN_PREFIX).partition(".")
+        truth: TruthImage | None = load_truth(self.regress.suite(suite_name)).get(stem)
+        return sorted(truth.targets) if truth else []
+
     def job(self, run: str) -> Job:
         """The run's job slot."""
         with self.lock:
@@ -504,7 +515,7 @@ def det_get(det: DetRegistry, path: str, query: dict[str, str]) -> Any:
             with_curve=query.get("curve", "1") != "0",
             url_run=name if settings is not det.settings else None,
             per_model=query_thresholds(query),
-        )
+        ) | {"targets": det.targets(name)}
     if path == "/api/det/progress":
         return det_progress(settings, run)
     if path == "/api/det/spend":
