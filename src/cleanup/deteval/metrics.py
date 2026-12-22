@@ -25,6 +25,7 @@ Detection misses are not identification FNs (no double counting). End-to-end rec
 Recall is relative: logos neither model boxed (and the sweep did not see) are not counted.
 """
 
+import re
 from typing import Any
 
 import polars as pl
@@ -282,6 +283,10 @@ def sweep_misses(
 ID_STATUSES: tuple[str, ...] = ("tp", "fp_wrong_brand", "fp_unrecognisable", "fn", "tn")
 
 
+# A model alias or model kind: what a threshold can be set for (also keeps them HTML-safe).
+THRESHOLD_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
 def parse_thresholds(pairs: list[str]) -> dict[str, float]:
     """`name:t` or `name=t` items (a model's or a model kind's own threshold), each clamped to
     [0, 1]. ValueError for anything else."""
@@ -289,7 +294,7 @@ def parse_thresholds(pairs: list[str]) -> dict[str, float]:
     for pair in pairs:
         name, sep, value = pair.replace("=", ":").rpartition(":")
         try:
-            if not (sep and name):
+            if not (sep and THRESHOLD_NAME.match(name)):
                 raise ValueError(pair)
             found[name] = min(1.0, max(0.0, float(value)))
         except ValueError as exc:

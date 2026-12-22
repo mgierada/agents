@@ -908,7 +908,7 @@ def test_parse_thresholds(pairs: list[str], expected: dict[str, float]) -> None:
     assert parse_thresholds(pairs) == expected
 
 
-@pytest.mark.parametrize("bad", ["0.3", ":0.3", "a:x"])
+@pytest.mark.parametrize("bad", ["0.3", ":0.3", "a:x", '"><img src=x onerror=alert(1)>:0.3'])
 def test_parse_thresholds_rejects(bad: str) -> None:
     with pytest.raises(ValueError, match="expected <name>:<number>"):
         parse_thresholds([bad])

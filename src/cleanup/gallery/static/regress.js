@@ -367,7 +367,7 @@ function regCard(im, r) {
   }).join("");
   // An image has a detection-eval run only once an entry was added to it; before that the
   // card previews the frame and a click shows it full size.
-  const open = j ? `<a class="det-run reg-run" href="#/det/run/${encodeURIComponent(run)}?t=${thrParam(r.thresholds)}" title="Open ${dEsc(im.stem)}">`
+  const open = j ? `<a class="det-run reg-run" href="#/det/run/${encodeURIComponent(run)}?t=${encodeURIComponent(thrParam(r.thresholds))}" title="Open ${dEsc(im.stem)}">`
     : `<div class="det-run reg-run" data-frame="${dEsc(im.stem)}" style="cursor:zoom-in" title="No entry added to this image yet: click to view the frame">`;
   const thumb = j ? `/det/${encodeURIComponent(run)}/thumb.jpg` : regFrameUrl(im.stem, "thumb");
   return open +
