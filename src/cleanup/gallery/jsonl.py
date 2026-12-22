@@ -28,6 +28,14 @@ def append(path: Path, rows: list[dict[str, Any]]) -> None:
         f.write(text.encode())
 
 
+def rewrite(path: Path, rows: list[dict[str, Any]]) -> None:
+    """Replace the file with `rows` (atomically: a crash leaves the old file or the new one)."""
+    tmp: Path = path.with_name(f".{path.name}.tmp")
+    with _lock:  # no append lands in between and gets lost
+        tmp.write_text("".join(json.dumps(row, default=str) + "\n" for row in rows))
+        tmp.replace(path)
+
+
 def ends_with_newline(f: Any) -> bool:
     """Whether the open binary file (positioned at its end) ends with a newline."""
     f.seek(-1, 2)

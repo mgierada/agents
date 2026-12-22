@@ -216,7 +216,8 @@ function renderSummary() {
     (r.n_sweep_pending ? ` · <a href="#" id="d-sweep-next" class="err" title="Sweep finds count as FN until you reject them. Click to review the next one">` +
       `${r.n_sweep_pending} sweep find(s) to review</a>` : "") +
     (deleted.length ? ` · ${deleted.length} sweep find(s) deleted <a href="#" id="d-sweep-restore" title="Bring every deleted sweep find back (unreviewed)">restore</a>` : "") +
-    (r.n_judged < r.n_objects ? ` · <span class="err">${r.n_objects - r.n_judged} not judged: counts incomplete</span>` : "") +
+    (r.n_judged < r.n_objects ? ` · <a href="#" id="d-unjudged-next" class="err" title="Objects no judge has judged yet are left out of the counts. Click to show the next one (judge it from its panel)">` +
+      `${r.n_objects - r.n_judged} not judged: counts incomplete</a>` : "") +
     (DET.spend ? ` · <span title="Estimated judge spend; see the Cost tab">≈ ${dUsd(DET.spend.run_usd)} spent (run) · ${dUsd(DET.spend.all_usd)} (all runs)` +
       (DET.spend.recent[0]?.usd_per_request != null ? ` · last ${dUsd(DET.spend.recent[0].usd_per_request, 5)}/call` : "") + "</span>" : "") +
     (Object.values(m.n_generic_dropped || {}).some(Boolean)
@@ -224,6 +225,7 @@ function renderSummary() {
       Object.entries(m.n_generic_dropped).map(([k, n]) => `${dEsc(k)} ${n}`).join(", ") + "</span>"
       : "");
   D$("d-sweep-next")?.addEventListener("click", (e) => {e.preventDefault(); nextSweepFind();});
+  D$("d-unjudged-next")?.addEventListener("click", (e) => {e.preventDefault(); nextUnjudgedObject();});
   D$("d-sweep-restore")?.addEventListener("click", (e) => {e.preventDefault(); restoreSweepFinds(deleted);});
 }
 
@@ -544,6 +546,19 @@ async function reviewSweepFind(id, decision) {
 }
 
 // The next unreviewed sweep find after the selected one (wraps around).
+// Objects nobody has a verdict on (no judge, no override of yours): not in the counts yet.
+const unjudgedObjects = () => DET.view.objects.filter((o) => !o.verdict);
+
+// The next object not judged yet after the selected one (wraps around), shown on the image.
+function nextUnjudgedObject() {
+  const all = DET.view.objects, at = all.findIndex((o) => o.object_id === DET.sel);
+  const next = [...all.slice(at + 1), ...all.slice(0, at + 1)].find((o) => !o.verdict);
+  if (!next) return;
+  if (D$("d-show").value !== "__objects") {D$("d-show").value = "__objects"; DET.filter = null;}
+  selectObject(next.object_id);
+  D$("d-stage").scrollIntoView({behavior: "smooth", block: "nearest"});
+}
+
 function nextSweepFind() {
   const all = DET.view.sweep, at = all.findIndex((x) => `sweep:${x.miss_id}` === DET.sel);
   const next = [...all.slice(at + 1), ...all.slice(0, at + 1)].find((x) => !x.review);
@@ -559,6 +574,7 @@ function renderDetail() {
   if (!o) {D$("d-detail").innerHTML = `<p class="help">Click a box or a row of the Objects table.</p>`; return;}
   const verdicts = Object.entries(o.verdicts);
   const boxes = v.detections.filter((d) => d.object_id === o.object_id);
+  const left = unjudgedObjects().filter((x) => x.object_id !== o.object_id).length;
   D$("d-detail").innerHTML = `<img src="/det/${encodeURIComponent(DET.run)}/crops/${dEsc(o.object_id)}.jpg" alt="crop ${dEsc(o.object_id)}">` +
     `<div class="row"><b>${dEsc(o.object_id)}</b><span class="help">${Math.round(o.x2 - o.x1)}×${Math.round(o.y2 - o.y1)} px</span></div>` +
     `<h4>Models</h4><table><colgroup><col><col style="width:52px"><col style="width:76px"></colgroup>` +
@@ -579,8 +595,10 @@ function renderDetail() {
       : `<p class="help">Not judged yet.</p>`) +
     aliasSuggestions(o, boxes) + overrideForm(o) +
     `<p><button class="act" id="d-judge-one" title="Ask the VLM picked in the toolbar about this crop only">Judge this crop</button>` +
-    ` <span class="help">with ${dEsc(chosenVlm() || "?")}</span></p><p class="err" id="d-judge-one-err"></p>`;
+    ` <span class="help">with ${dEsc(chosenVlm() || "?")}</span></p><p class="err" id="d-judge-one-err"></p>` +
+    (left ? `<p><button class="plain" id="d-unjudged-more">next not judged (${left} left) →</button></p>` : "");
   D$("d-judge-one").onclick = judgeSelected;
+  D$("d-unjudged-more")?.addEventListener("click", nextUnjudgedObject);
   D$("d-detail").querySelectorAll("[data-alias]").forEach((b) => b.onclick = () => saveAlias(b.dataset.brand, b.dataset.alias));
   D$("d-ov-save").onclick = () => saveOverride(o.object_id, D$("d-ov-verdict").value, D$("d-ov-brand").value);
   D$("d-ov-clear")?.addEventListener("click", () => saveOverride(o.object_id, "clear", ""));

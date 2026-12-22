@@ -21,17 +21,17 @@ NAME_REPLACEMENTS: tuple[tuple[str, str], ...] = (("'", "_"), (".", ""), ("-", "
 
 @dataclass(frozen=True)
 class TruthImage:
-    """One regression image: where it came from and the brands it must show."""
+    """One regression image (its frame's stem) and the brands it must show."""
 
     stem: str
-    frame_url: str
     targets: frozenset[str]
 
 
 def load_truth(suite: Suite) -> dict[str, TruthImage]:
     """Images of the suite in CSV order, by stem: rows whose frame is in the suite's image dir.
 
-    A frame listed twice (two target logos) gets both; highfive keeps only the last row.
+    The stem comes from the CSV's frame_url as highfive names its prediction files. A frame
+    listed twice (two target logos) gets both; highfive keeps only the last row.
     """
     table: pl.DataFrame = pl.read_csv(suite.csv, columns=["frame_url", "logo"])
     frames: set[str] = local_frames(suite.images_dir)
@@ -42,7 +42,7 @@ def load_truth(suite: Suite) -> dict[str, TruthImage]:
             continue
         known: frozenset[str] = found[stem].targets if stem in found else frozenset()
         label: frozenset[str] = frozenset({format_class_name(logo)}) if logo else frozenset()
-        found[stem] = TruthImage(stem=stem, frame_url=frame_url, targets=known | label)
+        found[stem] = TruthImage(stem=stem, targets=known | label)
     return found
 
 

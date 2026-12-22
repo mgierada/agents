@@ -3,19 +3,31 @@
 The HTTP routes live in gallery/server.py; long steps run there as background jobs.
 """
 
+import json
+import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import structlog
 from pydantic import ValidationError
 
+from cleanup.deteval.build import remove_model
 from cleanup.deteval.config import DetEvalSettings, DetRunPaths
 from cleanup.deteval.metrics import parse_thresholds
 from cleanup.deteval.review import swept
 from cleanup.gallery import jsonl
 from cleanup.gallery.pricing import SpendSource, run_spend, spend_rows, sub_dirs
-from cleanup.regress.config import SUITE_FILES, ModelSpec, RegressSettings, Suite, load_presets
+from cleanup.regress.config import (
+    ALIAS_PATTERN,
+    SUITE_FILES,
+    EntryPaths,
+    ModelSpec,
+    RegressSettings,
+    Suite,
+    load_presets,
+)
 from cleanup.regress.ingest import Progress, image_path, ingest_entry
 from cleanup.regress.metrics import SuiteReport, list_entries, suite_judges, suite_report
 from cleanup.regress.predict import (
@@ -29,6 +41,7 @@ from cleanup.regress.predict import (
 from cleanup.regress.review import SuiteScope, image_runs, plan, review_suite, split_tile
 from cleanup.regress.suite import load_truth
 
+log = structlog.get_logger()
 SPEND_KIND = "regression"
 
 
@@ -72,6 +85,26 @@ def review(det: DetEvalSettings, suite: Suite, scope: SuiteScope) -> dict[str, A
     """Judge the suite's pending objects and/or sweep its images with `det.judge`."""
     usage: dict[str, int] = review_suite(det, suite, scope)
     return {"judge": det.judge, "usage": usage}
+
+
+def remove_entry(det: DetEvalSettings, suite: Suite, alias: str) -> dict[str, Any]:
+    """Delete an entry and every result of it: its folder (manifest, predictions, log) and its
+    boxes in every image run, with the objects only it boxed and their verdicts and crops.
+
+    ValueError for an unknown alias. Verdicts and sweeps of objects other entries boxed stay.
+    """
+    paths: EntryPaths = suite.entry(alias)
+    if not ALIAS_PATTERN.match(alias) or not paths.root.is_dir():
+        raise ValueError(f"no entry {alias!r} in suite {suite.name}")
+    images: int = 0
+    objects: int = 0
+    for run_json in sorted(suite.images_root.glob("*/run.json")):
+        if alias in json.loads(run_json.read_text())["models"]:
+            objects += len(remove_model(det, run_json.parent.name, alias))
+            images += 1
+    shutil.rmtree(paths.root)
+    log.info("regress_entry_removed", suite=suite.name, alias=alias, images=images, objects=objects)
+    return {"alias": alias, "images": images, "objects_removed": objects}
 
 
 def reg_plan(det: DetEvalSettings, suite: Suite, rejudge: bool, resweep: bool) -> dict[str, Any]:

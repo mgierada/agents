@@ -10,6 +10,7 @@ report   pickup vs ground truth and judged metrics per entry, target vs referenc
          report.json, report.md. No gates: a human judges it.
 run      predict + review (+ --sweep) + report
 entries  list the suite's entries
+remove   delete an entry with all its results
 """
 
 from pathlib import Path
@@ -21,7 +22,7 @@ from cleanup.console import configure_logging
 from cleanup.deteval.config import DetEvalSettings
 from cleanup.deteval.metrics import parse_thresholds
 from cleanup.gallery.pricing import estimate_usd
-from cleanup.regress.api import build_spec, predict_and_ingest, review, start_entry
+from cleanup.regress.api import build_spec, predict_and_ingest, remove_entry, review, start_entry
 from cleanup.regress.config import RegressSettings, Suite
 from cleanup.regress.ingest import ingest_entry
 from cleanup.regress.metrics import SuiteReport, list_entries, suite_report
@@ -316,6 +317,31 @@ def run_all(
     echo_usage(det.judge, review(det, the_suite, SuiteScope(sweep=sweep))["usage"])
     finish_report(
         settings, det, the_suite, judge, reference, done.alias if reference else None, threshold
+    )
+
+
+@app.command()
+def remove(
+    suite: SuiteName,
+    alias: Annotated[str, typer.Option(help="Entry to delete with all its results")],
+    yes: Annotated[bool, typer.Option("--yes", help="Do not ask for confirmation")] = False,
+    runs_dir: RunsDir = None,
+    highfive_dir: HighfiveDir = None,
+) -> None:
+    """Delete an entry: its predictions, its boxes in every image, and the objects only it
+    boxed with their verdicts. Verdicts and sweeps of objects other entries boxed stay."""
+    settings: RegressSettings = settings_from(runs_dir, highfive_dir)
+    configure_logging()
+    the_suite: Suite = settings.suite(suite)
+    if not yes:
+        typer.confirm(f"Delete entry {alias!r} of {suite} and all its results?", abort=True)
+    try:
+        result: dict[str, Any] = remove_entry(det_for(settings, the_suite), the_suite, alias)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(
+        f"removed {result['alias']}: {result['images']} images,"
+        f" {result['objects_removed']} objects only it boxed"
     )
 
 

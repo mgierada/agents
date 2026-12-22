@@ -144,7 +144,8 @@ class RegressSettings(BaseSettings):
 
 
 class ModelSpec(BaseModel):
-    """How to run one model: the options of highfive's `run-predictions-highfive-urls`."""
+    """How to run one model: the options of highfive's predictions script
+    (`predictions_analysis/main.py`)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 

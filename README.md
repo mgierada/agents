@@ -431,8 +431,9 @@ image. UI: `make ui`, then *Regression*; the same steps run from the CLI.
   there: to drop one, delete its file; it leaves the metrics, the review and the next entries'
   predictions. The highfive checkout (`--highfive-dir`, default `../highfive-models`) only runs
   the predictions.
-- **Entry**: one model variant over a suite. `predict` runs highfive's
-  `run-predictions-highfive-urls` in highfive's own uv env, under `direnv exec <highfive_dir>`
+- **Entry**: one model variant over a suite. `predict` runs highfive's predictions script
+  (`predictions_analysis/main.py`, over every frame of the suite's image dir) in highfive's own
+  uv env, under `direnv exec <highfive_dir>`
   when it has an `.envrc` (its MLflow tracking URI and token, `EMBEDDINGS_DB_URL` for `use_db`;
   without them MLflow writes a local `mlflow.db`; `CLEANUP_REGRESS_DIRENV=false` turns it off), output to `data/regress/<suite>/entries/<alias>/`
   (`manifest.json`, `predict.log`, `predictions/`). highfive's regression CSVs are not touched.
@@ -445,6 +446,10 @@ image. UI: `make ui`, then *Regression*; the same steps run from the CLI.
   includes it, re-judging judged objects too) and not swept again (`--resweep`). The UI's
   buttons show how many objects / images they would send. Resumable; spend in
   `data/regress/<suite>/review/`.
+- **Removing an entry** (UI: 🗑 in the Entries table; CLI `remove`): deletes its folder and its
+  boxes in every image run, with the objects only it boxed and their verdicts, overrides and
+  crops (object ids get reused, so stale verdicts must not stay). Objects other entries boxed
+  keep their id, box and verdicts; sweeps stay. Refused while a job runs on the suite.
 - **Report**: per entry pickup (recall, top recall, mean rank, labels/img) and pooled judged
   metrics; with `--reference` / `--target`, highfive's per-image status (improved, regressed,
   no_change, no-detection, incorrect). No gates. Score threshold 0 reproduces highfive's pickup.
@@ -474,5 +479,6 @@ uv run cleanup regress report --suite submodel_1 --reference 8baece93 --target b
   --threshold yolov8=0.5 --threshold rfdetr=0.1
 uv run cleanup regress run --suite submodel_1 --preset rfdetr_db --mlflow-model-uri ... --reference 8baece93
 uv run cleanup regress entries --suite submodel_1
+uv run cleanup regress remove --suite submodel_1 --alias <alias>   # entry + all its results
 uv run cleanup regress ingest --suite submodel_1 --alias <alias>   # finish a crashed ingest
 ```

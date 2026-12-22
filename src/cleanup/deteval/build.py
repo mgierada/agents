@@ -17,6 +17,7 @@ from PIL import Image
 from cleanup.checks.image import open_image
 from cleanup.deteval.config import DetEvalSettings, DetRunPaths
 from cleanup.deteval.schema import Frame, PredictionFile, clip_box
+from cleanup.gallery import jsonl
 from cleanup.gallery.jsonl import now
 
 log = structlog.get_logger()
@@ -361,6 +362,41 @@ def group_objects(
     )
     objects: pl.DataFrame = objects_frame(with_objects)
     return with_objects, objects if seeds is None else keep_seed_boxes(objects, seeds)
+
+
+def remove_model(settings: DetEvalSettings, run: str, model: str) -> list[str]:
+    """Take a model out of a run: its boxes, and the objects only it boxed with their
+    verdicts, your overrides and crops. Returns the removed object ids.
+
+    Objects other models boxed keep their id and box, so verdicts on them stay valid. Removed
+    objects take their verdicts with them: object ids are reused by later models, so a stale
+    verdict would otherwise attach to a different object.
+    """
+    loaded: LoadedRun = load_run(settings, run)
+    if model not in loaded.meta["models"]:
+        return []
+    detections: pl.DataFrame = loaded.detections.filter(pl.col("model") != model)
+    kept: set[str] = set(detections["object_id"].to_list())
+    objects: pl.DataFrame = loaded.objects.filter(pl.col("object_id").is_in(list(kept)))
+    removed: list[str] = sorted(set(loaded.objects["object_id"].to_list()) - kept)
+    detections.write_parquet(loaded.paths.detections)
+    objects.write_parquet(loaded.paths.objects)
+    for log in (loaded.paths.judgements, loaded.paths.overrides):
+        rows: list[dict[str, Any]] = jsonl.read(log)
+        if log.exists() and any(r.get("object_id") in removed for r in rows):
+            jsonl.rewrite(log, [r for r in rows if r.get("object_id") not in removed])
+    for oid in removed:
+        loaded.paths.crops.joinpath(f"{oid}.jpg").unlink(missing_ok=True)
+    meta: dict[str, Any] = loaded.meta
+    meta |= {
+        "models": [m for m in meta["models"] if m != model],
+        "model_ids": {k: v for k, v in meta["model_ids"].items() if k != model},
+        "n_detections": detections.height,
+        "n_generic_dropped": {k: v for k, v in meta["n_generic_dropped"].items() if k != model},
+        "n_objects": objects.height,
+    }
+    loaded.paths.run_json.write_text(json.dumps(meta, indent=2))
+    return removed
 
 
 def keep_seed_boxes(objects: pl.DataFrame, seeds: pl.DataFrame) -> pl.DataFrame:

@@ -61,6 +61,7 @@ from cleanup.regress.api import (
     reg_spend,
     reg_spend_sources,
     reg_suite,
+    remove_entry,
     start_entry,
 )
 from cleanup.regress.api import review as reg_review
@@ -647,6 +648,10 @@ def reg_post(reg: RegRegistry, path: str, query: dict[str, str], body: dict[str,
         )
         kind: str = "review" if scope.objects else "sweep"
         return start_job_on(reg.job(suite), kind, lambda _p: reg_review(det, suite, scope))
+    if path == "/api/reg/remove_entry":
+        if reg.job(suite).status == "running":
+            raise ValueError("a job is running on this suite: wait for it or cancel it first")
+        return remove_entry(reg.det_settings(suite), suite, str(body.get("alias") or ""))
     if path == "/api/reg/cancel":
         process: subprocess.Popen[bytes] | None = reg.processes.get(suite.name)
         if process is None or process.poll() is not None:

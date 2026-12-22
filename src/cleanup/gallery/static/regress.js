@@ -45,6 +45,13 @@ function initReg() {
       location.hash = `#/reg/${encodeURIComponent(D$("r-suite").value)}${cost ? "/cost" : ""}`;
     };
     D$("r-judge").onchange = scheduleReport;
+    // The delete button of an entry row: before the row's click (which opens the log).
+    D$("r-entries").addEventListener("click", (e) => {
+      const button = e.target.closest("[data-remove]");
+      if (!button) return;
+      e.stopPropagation();
+      removeEntry(button.dataset.remove);
+    }, true);
     for (const id of ["r-ref", "r-tgt"]) D$(id).onchange = () => {saveRegPair(); scheduleReport();};
     D$("r-swap").onclick = () => {
       [D$("r-ref").value, D$("r-tgt").value] = [D$("r-tgt").value, D$("r-ref").value];
@@ -151,7 +158,22 @@ function renderEntries() {
     "kind", "conf", {key: "id", label: "identification"},
     {key: "uri", label: "mlflow uri", html: (r) => `<span class="det-mid" style="max-width:360px;display:inline-block" title="${dEsc(r.uri)}">${dEsc(r.uri)}</span>`},
     "created",
+    {key: "remove", label: "", html: (r) => `<button class="plain" data-remove="${dEsc(r.alias)}" title="Delete this entry and all its results">🗑</button>`},
   ], (row) => showEntryLog(row.alias));
+}
+
+// Delete an entry with everything it produced (after a confirm naming what goes).
+async function removeEntry(alias) {
+  const entry = REG.info.entries.find((e) => e.alias === alias);
+  if (!confirm(`Delete entry ${alias} of ${REG.suite}?\n\nThis removes its predictions, its boxes in every image, and the objects only it ` +
+    `boxed together with their verdicts and your overrides. Verdicts on objects other entries boxed stay.\n\n` +
+    `${entry?.spec.mlflow_model_uri || ""}\n\nThis cannot be undone.`)) return;
+  try {
+    const res = await withLoading(regApi("/api/reg/remove_entry", {}, {alias}), `Deleting ${alias}…`);
+    saveRegEntryOrder(regEntryOrder().filter((a) => a !== alias));
+    await loadSuite(); await loadReport(); loadRegPlan();
+    alert(`Deleted ${res.alias}: boxes removed from ${res.images} images, ${res.objects_removed} objects only it boxed.`);
+  } catch (err) {alert(err.message);}
 }
 
 function scheduleReport() {

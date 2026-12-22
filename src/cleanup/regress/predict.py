@@ -1,8 +1,8 @@
 """Run one model over a suite with highfive-models, as a subprocess in its own uv env.
 
-highfive's `run-predictions-highfive-urls` writes `<stem>_<model_id>.json` per frame to the
-entry's predictions dir and keeps the frames in the suite's image dir (`--images-dir`).
-The suite (ground-truth CSV and frames) is read from the runs dir, not from highfive.
+highfive's predictions script (`predictions_analysis/main.py`) infers every frame of the
+suite's image dir (`--images-dir`) and writes `<stem>_<model_id>.json` per frame to the
+entry's predictions dir. The suite (ground-truth CSV and frames) lives in the runs dir.
 """
 
 import json
@@ -31,7 +31,6 @@ from cleanup.regress.suite import load_truth
 log = structlog.get_logger()
 
 HIGHFIVE_SCRIPT = "highfive_models/predictions_analysis/main.py"
-HIGHFIVE_COMMAND = "run-predictions-highfive-urls"
 # Env of this process that must not leak into highfive's uv run (it would pick our venv).
 DROPPED_ENV: tuple[str, ...] = ("VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT")
 type EntryStatus = Literal["predicting", "ingesting", "done", "error", "cancelled"]
@@ -89,8 +88,8 @@ def new_entry(settings: RegressSettings, suite: Suite, alias: str, spec: ModelSp
             f"no highfive-models checkout at {settings.highfive_dir} (runs the predictions):"
             " set --highfive-dir or CLEANUP_REGRESS_HIGHFIVE_DIR"
         )
-    frame_urls: list[str] = [t.frame_url for t in load_truth(suite).values()]
-    if not frame_urls:
+    n_images: int = len(load_truth(suite))
+    if not n_images:
         raise ValueError(
             f"suite {suite.name} has no frames in {suite.images_dir} (or no ground truth in"
             f" {suite.csv})"
@@ -102,8 +101,8 @@ def new_entry(settings: RegressSettings, suite: Suite, alias: str, spec: ModelSp
         model_id=model_id_of(spec.mlflow_model_uri),
         status="predicting",
         created_at=jsonl.now(),
-        command=predict_command(settings, suite, spec, frame_urls, paths.predictions),
-        n_images=len(frame_urls),
+        command=predict_command(settings, suite, spec, paths.predictions),
+        n_images=n_images,
     )
     write_manifest(paths, manifest)
     return manifest
@@ -121,10 +120,10 @@ def predict_command(
     settings: RegressSettings,
     suite: Suite,
     spec: ModelSpec,
-    frame_urls: list[str],
     output_dir: Path,
 ) -> list[str]:
-    """The `uv run` command line, run from the highfive checkout (relative gallery dirs)."""
+    """The `uv run` command line, run from the highfive checkout (relative gallery dirs): the
+    model infers every frame of the suite's image dir and writes its JSONs to `output_dir`."""
     flags: list[str] = [
         "--mlflow_model_uri", spec.mlflow_model_uri,
         "--confidence-threshold", str(spec.confidence_threshold),
@@ -145,10 +144,8 @@ def predict_command(
         (spec.knn_k is not None, ["--knn-k", str(spec.knn_k)]),
         (spec.gallery_exclude_suspects, ["--gallery-exclude-suspects"]),
     ]
-    urls: list[str] = [arg for url in frame_urls for arg in ("--frame-url", url)]
     extra: list[str] = [arg for wanted, args in optional if wanted for arg in args]
-    uv_run: list[str] = ["uv", "run", HIGHFIVE_SCRIPT, HIGHFIVE_COMMAND]
-    return [*env_prefix(settings), *uv_run, *flags, *extra, *urls]
+    return [*env_prefix(settings), "uv", "run", HIGHFIVE_SCRIPT, *flags, *extra]
 
 
 def env_prefix(settings: RegressSettings) -> list[str]:

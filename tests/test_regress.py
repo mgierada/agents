@@ -37,12 +37,13 @@ from cleanup.regress.api import (
     predict_and_ingest,
     reg_plan,
     reg_spend,
+    remove_entry,
     start_entry,
 )
 from cleanup.regress.cli import kind_thresholds
 from cleanup.regress.config import ModelSpec, RegressSettings, Suite
 from cleanup.regress.ingest import ingest_entry
-from cleanup.regress.metrics import suite_report
+from cleanup.regress.metrics import list_entries, suite_report
 from cleanup.regress.pickup import (
     ScoredLabel,
     ordered_labels,
@@ -287,7 +288,9 @@ def test_spec_from_preset_and_overrides(settings: RegressSettings) -> None:
         build_spec(settings, None, {})
 
 
-def test_predict_command_has_frames_dirs_and_flags(settings: RegressSettings, suite: Suite) -> None:
+def test_predict_command_infers_the_suite_image_dir(
+    settings: RegressSettings, suite: Suite
+) -> None:
     spec = ModelSpec(
         mlflow_model_uri="runs:/x/m",
         model_kind="rfdetr",
@@ -295,12 +298,10 @@ def test_predict_command_has_frames_dirs_and_flags(settings: RegressSettings, su
         use_db=True,
         rank_by="detector_x_vote",
     )
-    urls: list[str] = [t.frame_url for t in load_truth(suite).values()]
-    command: list[str] = predict_command(settings, suite, spec, urls, Path("/out"))
-    assert command[:4] == ["uv", "run", "highfive_models/predictions_analysis/main.py",
-                           "run-predictions-highfive-urls"]  # fmt: skip
-    assert command.count("--frame-url") == len(TRUTH)
+    command: list[str] = predict_command(settings, suite, spec, Path("/out"))
+    assert command[:3] == ["uv", "run", "highfive_models/predictions_analysis/main.py"]
     assert command[command.index("--images-dir") + 1] == str(suite.images_dir.resolve())
+    assert "--frame-url" not in command  # every frame of the image dir is inferred
     assert {"--identify-logos", "--use-db", "--brand-agnostic"} <= set(command)
     assert "--gallery-dir" not in command and "--knn-k" not in command
 
@@ -608,8 +609,8 @@ def test_deleting_a_frame_removes_the_image_from_the_suite(
     report = suite_report(det, suite, {"yolov8": 0.25})
     assert [r.stem for r in report.images] == ["aaa111", "ccc333_0"]
     assert report.pickup[0].n_images == 2
-    urls: list[str] = [t.frame_url for t in load_truth(suite).values()]
-    assert urls == [frame_url("aaa111"), frame_url("ccc333_0")]  # not predicted any more
+    manifest = new_entry(settings, suite, "x", ModelSpec(mlflow_model_uri="runs:/x/m"))
+    assert manifest.n_images == 2  # the deleted frame is not predicted any more
 
 
 def test_predict_needs_the_local_frames(settings: RegressSettings, suite: Suite) -> None:
@@ -744,16 +745,16 @@ def test_predict_runs_under_direnv_when_highfive_has_an_envrc(
     a local mlflow.db instead of reaching the server."""
     spec = ModelSpec(mlflow_model_uri="runs:/x/m")
     monkeypatch.setattr(predict.shutil, "which", lambda name: f"/bin/{name}")
-    assert predict_command(settings, suite, spec, [], Path("/out"))[0] == "uv"  # no .envrc
+    assert predict_command(settings, suite, spec, Path("/out"))[0] == "uv"  # no .envrc
 
     (settings.highfive_dir / ".envrc").write_text("export MLFLOW_TRACKING_URI=http://x\n")
-    command: list[str] = predict_command(settings, suite, spec, [], Path("/out"))
+    command: list[str] = predict_command(settings, suite, spec, Path("/out"))
     assert command[:5] == ["direnv", "exec", str(settings.highfive_dir.resolve()), "uv", "run"]
 
     off: RegressSettings = settings.model_copy(update={"direnv": False})
-    assert predict_command(off, suite, spec, [], Path("/out"))[0] == "uv"
+    assert predict_command(off, suite, spec, Path("/out"))[0] == "uv"
     monkeypatch.setattr(predict.shutil, "which", lambda name: None)  # direnv not installed
-    assert predict_command(settings, suite, spec, [], Path("/out"))[0] == "uv"
+    assert predict_command(settings, suite, spec, Path("/out"))[0] == "uv"
 
 
 def test_a_judge_that_only_swept_is_the_report_judge_and_its_finds_are_pending(
@@ -809,3 +810,58 @@ def test_image_view_of_a_suite_image_names_its_target_brands(
     view = det_get(registry, "/api/det/view", {"det_run": "rg.submodel_1.aaa111", "curve": "0"})
     assert view["targets"] == ["am_pm"]
     assert registry.targets("plain_run") is None  # a detection-eval run has no ground truth
+
+
+def test_removing_an_entry_takes_all_its_results_and_only_those(
+    settings: RegressSettings,
+    suite: Suite,
+    det: DetEvalSettings,
+    two_entries: Any,
+    fake_judge: None,
+) -> None:
+    review_suite(det, suite, SuiteScope())
+    shared_verdicts = jsonl.read(det.run_paths("aaa111").judgements)  # o000: boxed by a and b
+    b_only: list[str] = load_run(det, "bbb222").objects["object_id"].to_list()
+    assert len(b_only) == 2  # a's only box there was the generic 'logo' (dropped)
+
+    result = remove_entry(det, suite, "b")
+
+    assert result == {"alias": "b", "images": 3, "objects_removed": 3}
+    assert not suite.entry("b").root.exists()
+    assert [e.alias for e in list_entries(suite)] == ["a"]
+    assert all(load_run(det, s).models == ["a"] for s in TRUTH)
+    assert jsonl.read(det.run_paths("aaa111").judgements) == shared_verdicts
+    bbb = load_run(det, "bbb222")
+    assert bbb.objects.height == 0 and jsonl.read(bbb.paths.judgements) == []
+    assert not any(bbb.paths.crops.glob("o*.jpg"))
+    assert suite_report(det, suite).entries == ["a"]
+
+    add_entry(settings, suite, det, "b", MODEL_B, BOXES_B)  # ids o000, o001 are reused
+    readded = evaluate(load_run(det, "bbb222"), None, 0.25, det.generic_labels)[0]
+    assert (readded.n_objects, readded.n_judged) == (2, 0)  # no stale verdict attached
+    with pytest.raises(ValueError, match="no entry"):
+        remove_entry(det, suite, "zzz")
+
+
+def test_entry_removal_via_api_waits_for_jobs_and_via_cli(
+    settings: RegressSettings, suite: Suite, two_entries: Any
+) -> None:
+    reg = RegRegistry(settings=settings, det=DetEvalSettings())
+    reg.job(suite).status = "running"
+    with pytest.raises(ValueError, match="job is running"):
+        reg_post(reg, "/api/reg/remove_entry", {"suite": "submodel_1"}, {"alias": "b"})
+    reg.job(suite).status = "done"
+    assert (
+        reg_post(reg, "/api/reg/remove_entry", {"suite": "submodel_1"}, {"alias": "b"})["images"]
+        == 3
+    )
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "regress", "remove", "--suite", "submodel_1", "--alias", "a", "--yes",
+            "--runs-dir", str(settings.runs_dir), "--highfive-dir", str(settings.highfive_dir),
+        ],
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert list_entries(suite) == []
