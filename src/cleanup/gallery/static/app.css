@@ -928,6 +928,14 @@ body:not(.app-reg) .r-only {
   cursor: move;
 }
 
+.r-compare {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin: 0 0 8px;
+}
+
 .loading {
   position: fixed;
   top: 52px;

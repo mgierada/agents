@@ -392,10 +392,6 @@
             <select id="r-judge"></select></label>
           <span class="thr-group" id="r-thrs"
             title="Per model kind (their scores differ): a box counts when its score is at least this. Starts at the kind's view threshold (yolov8 0.5), else the lowest confidence its entries were predicted with; 0 reproduces highfive's pickup numbers"></span>
-          <label
-            title="Image status compares the target entry with this one, as highfive's analyze-regression-test">reference
-            <select id="r-ref"></select></label>
-          <label>target <select id="r-tgt"></select></label>
         </div>
       </div>
       <div class="grp">
@@ -441,6 +437,13 @@
       </div>
       <div class="stats-section">
         <h3>Images <span class="help" id="r-count"></span></h3>
+        <div class="r-compare">
+          <b>Compare</b>
+          <label title="The entry the target entry is compared with (the baseline)">reference <select id="r-ref"></select></label>
+          <button class="plain" id="r-swap" title="Swap reference and target">⇄</button>
+          <label title="The entry being judged against the reference">target <select id="r-tgt"></select></label>
+          <span class="help" id="r-compare-help"></span>
+        </div>
         <div class="det-filter" id="r-status"></div>
         <div class="stats-controls">
           <label>search <input id="r-q" type="search" placeholder="image, target or label" size="24"></label>

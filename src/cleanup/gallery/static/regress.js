@@ -9,11 +9,16 @@ const REG = {
 };  // keyboard-highlighted card, rows shown, image last opened
 const REG_PAGE = 120;
 const REG_REPORT_EVERY_MS = 10000;  // report reload while a review runs
+// What each image status means for the chosen pair (reference → target entry); "the brand" is
+// the image's target brand from the suite CSV, "names" = among the entry's labels >= threshold.
 const REG_STATUS_HINTS = {
-  improved: "target picked up by the target entry, not by the reference",
-  regressed: "target picked up by the reference, not by the target entry", incorrect: "neither picks up the target",
-  no_change: "both pick it up (or the target names nothing)", "no-detection": "the target entry has no labels"
+  improved: (r, t) => `${t} names the brand, ${r} does not`,
+  regressed: (r, t) => `${r} names the brand, ${t} does not`,
+  incorrect: (r, t) => `neither names the brand; ${t} names other brands`,
+  no_change: (r, t) => `both ${r} and ${t} name the brand`,
+  "no-detection": (r, t) => `${t} names no brand at all (and ${r} misses it or names nothing)`,
 };
+const statusHint = (s) => REG_STATUS_HINTS[s]?.(D$("r-ref").value || "reference", D$("r-tgt").value || "target") || s;
 // Model spec fields of the New entry form: [key, type] (list = choices).
 const SPEC_FIELDS = [
   ["model_kind", ["yolov8", "rfdetr"]], ["confidence_threshold", "number"], ["brand_agnostic", "bool"],
@@ -39,7 +44,12 @@ function initReg() {
       const cost = !$("tab-reg-cost").classList.contains("hidden");
       location.hash = `#/reg/${encodeURIComponent(D$("r-suite").value)}${cost ? "/cost" : ""}`;
     };
-    for (const id of ["r-judge", "r-ref", "r-tgt"]) D$(id).onchange = scheduleReport;
+    D$("r-judge").onchange = scheduleReport;
+    for (const id of ["r-ref", "r-tgt"]) D$(id).onchange = () => {saveRegPair(); scheduleReport();};
+    D$("r-swap").onclick = () => {
+      [D$("r-ref").value, D$("r-tgt").value] = [D$("r-tgt").value, D$("r-ref").value];
+      saveRegPair(); scheduleReport();
+    };
     for (const id of ["r-q", "r-missed", "r-judged", "r-sort", "r-pending"]) D$(id).oninput = () => renderRegImages(true);
     D$("r-more").onclick = () => renderRegImages(false);
     // A card opened by mouse is highlighted on the way back too.
@@ -111,8 +121,10 @@ async function loadRegPlan() {
 async function loadSuite() {
   REG.info = await withLoading(regApi("/api/reg/suite"), "Loading suite…");
   const done = REG.info.entries.filter((e) => e.status === "done").map((e) => e.alias);
-  fillOptions(D$("r-ref"), done, "—", done.length > 1 ? done[0] : "");
-  fillOptions(D$("r-tgt"), done, "—", done.length > 1 ? done[done.length - 1] : "");
+  const saved = regPair();
+  const pick = (alias, fallback) => done.includes(alias) ? alias : fallback;
+  fillOptions(D$("r-ref"), done, "—", pick(saved.reference, done.length > 1 ? done[0] : ""));
+  fillOptions(D$("r-tgt"), done, "—", pick(saved.target, done.length > 1 ? done[done.length - 1] : ""));
   fillOptions(D$("r-missed"), done, "any entry / off");
   fillOptions(D$("r-judge"), REG.info.judges_used, "judge with most verdicts");
   const vlms = [...new Set([...REG.config.judges, ...REG.info.judges_used])], keep = D$("r-vlm").value;
@@ -238,16 +250,29 @@ function renderRegMetrics() {
 
 const prefixed = (obj, prefix) => Object.fromEntries(Object.entries(obj || {}).map(([k, v]) => [prefix + k, v]));
 
+// Reference / target entry of the image statuses, per suite, in this browser only.
+const PAIR_KEY = () => `cleanup.reg.pair.${REG.suite}`;
+function regPair() {
+  try {return JSON.parse(localStorage.getItem(PAIR_KEY()) || "{}");} catch {return {};}
+}
+function saveRegPair() {
+  try {localStorage.setItem(PAIR_KEY(), JSON.stringify({reference: D$("r-ref").value, target: D$("r-tgt").value}));} catch {/* private mode */}
+}
+
 function renderRegStatus() {
   const counts = REG.report.status_counts || {};
+  const ref = D$("r-ref").value, tgt = D$("r-tgt").value;
+  D$("r-compare-help").textContent = !ref || !tgt ? "pick both to classify every image (improved / regressed / …)"
+    : ref === tgt ? "the same entry twice: every image is no_change"
+    : `improved = ${tgt} names the image's target brand and ${ref} does not; regressed = the other way round`;
   if (!Object.keys(counts).length) {
-    D$("r-status").innerHTML = `<span class="help">Pick a reference and a target entry to classify images (improved / regressed / …).</span>`;
+    D$("r-status").innerHTML = "";
     REG.statusFilter = null;
     return;
   }
   D$("r-status").innerHTML = `<span class="rs ${REG.statusFilter ? "" : "on"}" data-s="">all</span> ` +
     Object.entries(counts).map(([s, n]) =>
-      `<span class="rs rs-${dEsc(s)} ${REG.statusFilter === s ? "on" : ""}" data-s="${dEsc(s)}" title="${dEsc(REG_STATUS_HINTS[s] || s)}">${dEsc(s)} ${n}</span>`).join(" ");
+      `<span class="rs rs-${dEsc(s)} ${REG.statusFilter === s ? "on" : ""}" data-s="${dEsc(s)}" title="${dEsc(statusHint(s))}">${dEsc(s)} ${n}</span>`).join(" ");
   D$("r-status").querySelectorAll(".rs").forEach((el) => el.onclick = () => {
     REG.statusFilter = el.dataset.s || null; renderRegStatus(); renderRegImages(true);
   });
@@ -373,7 +398,7 @@ function regCard(im, r) {
   return open +
     `<div class="thumb"><img loading="lazy" src="${thumb}" alt="${dEsc(im.stem)}" onerror="this.parentElement.textContent='frame not downloaded yet'"></div>` +
     `<div class="name">${dEsc(im.stem)}</div>` +
-    `<div class="meta">${im.status ? `<span class="rs rs-${dEsc(im.status)}" title="${dEsc(REG_STATUS_HINTS[im.status])}">${dEsc(im.status)}</span>` : ""}` +
+    `<div class="meta">${im.status ? `<span class="rs rs-${dEsc(im.status)}" title="${dEsc(`${D$("r-ref").value} → ${D$("r-tgt").value}: ${statusHint(im.status)}`)}">${dEsc(im.status)}</span>` : ""}` +
     `<span class="det-badge ${st}">${badge}</span>` +
     (j?.n_sweep_pending ? `<span class="det-badge partial">${j.n_sweep_pending} sweep to review</span>` : "") +
     `${j ? `${j.n_objects} objects` : ""}</div>` +
