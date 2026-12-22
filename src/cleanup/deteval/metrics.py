@@ -126,6 +126,7 @@ class EvalReport(BaseModel):
     n_sweep_missed: int
     n_sweep_pending: int = 0
     n_sweep_rejected: int = 0
+    n_sweep_deleted: int = 0
     n_identified: int = 0
     sweep_done: bool
     models: list[ModelMetrics]
@@ -215,12 +216,16 @@ OVERRIDE_CLEAR = "clear"
 
 
 def sweep_finds(
-    rows: list[dict[str, Any]], judge: str | None, reviews: list[dict[str, Any]]
+    rows: list[dict[str, Any]],
+    judge: str | None,
+    reviews: list[dict[str, Any]],
+    include_deleted: bool = False,
 ) -> tuple[bool, list[dict[str, Any]]]:
     """(judge made a sweep, its newest successful sweep's logos outside every box).
 
     Each find gets `miss_id` (stable: sweep.jsonl is append-only, so the row index never
-    changes) and `review`: the newest human decision (accept | reject) or None.
+    changes) and `review`: the newest human decision (accept | reject | delete) or None. A
+    deleted find is left out (it is not counted, drawn or listed) unless `include_deleted`.
     """
     done: list[int] = [i for i, r in enumerate(rows) if r["judge"] == judge and "error" not in r]
     if not done:
@@ -232,7 +237,11 @@ def sweep_finds(
         for j, m in enumerate(rows[row]["missed"])
         if m.get("covered_by") is None
     ]
-    return True, [f | {"review": decisions.get(f["miss_id"])} for f in finds]
+    reviewed: list[dict[str, Any]] = [f | {"review": decisions.get(f["miss_id"])} for f in finds]
+    return True, [f for f in reviewed if include_deleted or f["review"] != SWEEP_DELETE]
+
+
+SWEEP_DELETE = "delete"
 
 
 def sweep_rows(loaded: LoadedRun) -> list[dict[str, Any]]:
@@ -684,6 +693,10 @@ def evaluate(
         n_sweep_missed=len(misses),
         n_sweep_pending=sum(f["review"] is None for f in finds),
         n_sweep_rejected=len(finds) - len(misses),
+        n_sweep_deleted=sum(
+            f["review"] == SWEEP_DELETE
+            for f in sweep_finds(sweeps, chosen, reviews, include_deleted=True)[1]
+        ),
         n_identified=identified_logos(truth, misses),
         sweep_done=sweep_done,
         models=metrics,

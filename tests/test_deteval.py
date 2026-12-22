@@ -1014,3 +1014,22 @@ def test_a_corrected_sweep_box_is_rescored_and_can_be_reset(
         sweep_box(settings, {"miss_id": find["miss_id"], "x1": 10, "y1": 10, "x2": 11, "y2": 50})
     with pytest.raises(ValueError, match="unknown sweep find"):
         sweep_box(settings, {"miss_id": "sw9_s000", "x1": 0, "y1": 0, "x2": 50, "y2": 50})
+
+
+@pytest.mark.usefixtures("fake_judge")
+def test_a_deleted_sweep_find_is_gone_until_restored(
+    settings: DetEvalSettings, inputs: dict[str, Path]
+) -> None:
+    init(settings, inputs)
+    det_sweep(settings, "r1", {})
+    find: dict[str, Any] = det_view(settings, "r1", None, 0.25, with_curve=False)["sweep"][0]
+    review = {"miss_id": find["miss_id"], "judge": settings.judge}
+
+    det_sweep_review(settings, "r1", review | {"decision": "delete"})
+    view: dict[str, Any] = det_view(settings, "r1", None, 0.25, with_curve=False)
+    assert view["sweep"] == [] and view["sweep_deleted"] == [find["miss_id"]]
+    assert view["report"]["n_sweep_missed"] == 0 and view["report"]["n_sweep_deleted"] == 1
+    assert view["report"]["n_sweep_rejected"] == 0  # deleted is not "rejected but shown"
+
+    det_sweep_review(settings, "r1", review | {"decision": "clear"})
+    assert sweep_missed(settings) == 1

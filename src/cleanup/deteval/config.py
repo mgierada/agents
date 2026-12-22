@@ -37,7 +37,7 @@ class DetEvalSettings(BaseSettings):
     crop_quality: int = 92
 
     # VLM review.
-    judge: str = "claude:claude-haiku-5-5"
+    judge: str = "bedrock-converse:global.anthropic.claude-haiku-5-5"
     judge_effort: Effort = "low"
     montage_size: int = Field(default=16, ge=1)
     montage_cols: int = Field(default=4, ge=1)
@@ -56,10 +56,10 @@ class DetEvalSettings(BaseSettings):
     ui_refresh_seconds: int = Field(default=5, ge=1)
     ui_judges: list[str] = Field(
         default_factory=lambda: [
+            "bedrock-converse:global.anthropic.claude-haiku-5-5",
             "claude:claude-haiku-5-5",
             "claude:claude-sonnet-5-5",
             "claude:claude-opus-5-5",
-            "bedrock-converse:global.anthropic.claude-haiku-5-5",
             "bedrock-converse:qwen.qwen3-vl-235b-a22b",
             "ollama:qwen2.5vl:7b",
         ]

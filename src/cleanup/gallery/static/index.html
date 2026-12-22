@@ -441,6 +441,14 @@
     .det-stage rect:hover { fill: rgba(255, 255, 255, 0.12); }
     .det-stage text { pointer-events: none; font-family: system-ui, sans-serif; }
     .det-stage rect[data-h="move"] { cursor: move; }
+    .loading { position: fixed; top: 52px; left: 50%; transform: translateX(-50%); z-index: 60; display: flex; align-items: center;
+      gap: 8px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); color: var(--text);
+      font-size: 13px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); pointer-events: none; }
+    .loading[hidden] { display: none; }
+    .spinner { width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%;
+      animation: spin 0.8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
     .d-targets { margin: 8px 0 2px; font-size: 15px; }
     .d-targets .target { display: inline-block; padding: 1px 10px; margin-right: 4px; border-radius: 12px;
       background: color-mix(in srgb, var(--accent) 22%, transparent); border: 1px solid var(--accent); font-family: ui-monospace, monospace; }
@@ -1008,7 +1016,31 @@
     <div id="dlg-body"></div>
     <p><button class="plain" onclick="dlg.close()">Close</button></p>
   </dialog>
+  <div id="loading" class="loading" role="status" aria-live="polite" hidden><span class="spinner"></span><span id="loading-text">Loading…</span></div>
   <script>
+    // ---- Loading indicator (any part of the page) --------------------------------------
+    // withLoading(promise or async fn, "Loading suite…") resolves like the work and shows a
+    // spinner pill while it runs; it appears only past LOADING_DELAY_MS so quick loads don't
+    // flicker. Overlapping loads share it (newest message shown) until the last one ends.
+    const LOADING_DELAY_MS = 250;
+    const loadingJobs = [];
+    let loadingTimer = null;
+    function renderLoading() {
+      const el = document.getElementById("loading");
+      if (!loadingJobs.length) {clearTimeout(loadingTimer); loadingTimer = null; el.hidden = true; return;}
+      document.getElementById("loading-text").textContent = loadingJobs[loadingJobs.length - 1].label;
+      loadingTimer ||= setTimeout(() => {loadingTimer = null; if (loadingJobs.length) el.hidden = false;}, LOADING_DELAY_MS);
+    }
+    async function withLoading(work, label = "Loading…") {
+      const job = {label};
+      loadingJobs.push(job); renderLoading();
+      try {
+        return await (typeof work === "function" ? work() : work);
+      } finally {
+        loadingJobs.splice(loadingJobs.indexOf(job), 1); renderLoading();
+      }
+    }
+
     // View-only popups close on a click outside them (the backdrop) as well as on Esc (native).
     // Form dialogs keep Esc only, so a stray click does not lose what was typed.
     for (const id of ["dlg", "r-log"]) {
@@ -1328,7 +1360,7 @@
     }
 
     async function loadCards() {
-      DET.cards = await detApi("/api/det/cards", {det_run: null, threshold: threshold()});
+      DET.cards = await withLoading(detApi("/api/det/cards", {det_run: null, threshold: threshold()}), "Loading runs…");
       const models = [...new Set(DET.cards.flatMap((c) => c.models.map((m) => m.model)))].sort();
       const keep = D$("dr-model").value;
       D$("dr-model").innerHTML = `<option value="">any</option>` + models.map((m) => `<option value="${dEsc(m)}">${dEsc(m)}</option>`).join("");
@@ -1508,8 +1540,8 @@
 
     async function loadDetView(withCurve) {
       if (!DET.run) return;
-      const v = await detApi("/api/det/view", {judge: D$("d-judge").value, threshold: threshold(),
-        thresholds: thrParam(runThresholds()), curve: withCurve ? 1 : 0});
+      const v = await withLoading(() => detApi("/api/det/view", {judge: D$("d-judge").value, threshold: threshold(),
+        thresholds: thrParam(runThresholds()), curve: withCurve ? 1 : 0}), withCurve ? "Loading image…" : "Updating counts…");
       if (withCurve) DET.curve = v.report.curve;
       DET.view = v;
       renderSummary(); renderStage(); renderDetail(); renderReport();
@@ -1522,7 +1554,7 @@
       const run = DET.run || (await detApi("/api/det/runs", {det_run: null}))[0]?.run;
       if (!run) {D$("d-cost-summary").textContent = "No detection-eval runs yet."; return;}
       D$("d-cost-run").textContent = `run ${run}`;
-      const s = await detApi("/api/det/spend", {det_run: run});
+      const s = await withLoading(detApi("/api/det/spend", {det_run: run}), "Loading costs…");
       if (run === DET.run) DET.spend = s;
       if (DET.view) renderSummary();
       D$("d-cost-summary").textContent = `This run ≈ ${dUsd(s.run_usd)} · all detection-eval runs ≈ ${dUsd(s.all_usd)}` +
@@ -1544,7 +1576,7 @@
 
     // A regression suite's spend: its suite reviews and the judge / sweep of single images.
     async function loadRegSpend() {
-      const s = await regApi("/api/reg/spend");
+      const s = await withLoading(regApi("/api/reg/spend"), "Loading costs…");
       D$("r-cost-suite").textContent = `suite ${REG.suite}`;
       D$("r-cost-summary").textContent = `This suite ≈ ${dUsd(s.run_usd)} · all suites ≈ ${dUsd(s.all_usd)}` +
         (s.unpriced_judges.length ? ` · not priced (excluded): ${s.unpriced_judges.join(", ")}` : "");
@@ -1555,7 +1587,7 @@
 
     // Every served app's spend, split per app.
     async function loadAllSpend() {
-      const s = await (await fetch("/api/cost")).json();
+      const s = await withLoading(async () => (await fetch("/api/cost")).json(), "Loading costs of every app…");
       D$("c-tiles").innerHTML = [{kind: "total", usd: s.total_usd, calls: s.kinds.reduce((n, k) => n + k.calls, 0)}, ...s.kinds]
         .map((k) => `<div class="tile"><div class="k">${dEsc(KIND_LABEL[k.kind] || k.kind)}</div><div class="v">≈ ${dUsd(k.usd)}</div>` +
           `<div class="s help">${k.calls} call${k.calls === 1 ? "" : "s"}${k.requests !== undefined ? ` · ${k.requests} requests` : ""}</div></div>`).join("");
@@ -1576,6 +1608,7 @@
       const r = DET.view.report, m = DET.meta;
       const sweep = r.sweep_done ? `${r.n_sweep_missed} logo(s) outside every box` +
         (r.n_sweep_rejected ? ` (${r.n_sweep_rejected} rejected by you)` : "") : "not run";
+      const deleted = DET.view.sweep_deleted || [];
       const targets = DET.view.targets;  // suite images: the brands the image must show (ground truth)
       D$("d-targets").classList.toggle("hidden", targets == null);
       D$("d-targets").innerHTML = targets == null ? "" : `Target brand${targets.length === 1 ? "" : "s"}: ` +
@@ -1584,6 +1617,7 @@
         `judge <b>${dEsc(r.judge || "none yet")}</b>: ${r.n_judged}/${r.n_objects} judged · sweep: ${dEsc(sweep)}` +
         (r.n_sweep_pending ? ` · <a href="#" id="d-sweep-next" class="err" title="Sweep finds count as FN until you reject them. Click to review the next one">` +
           `${r.n_sweep_pending} sweep find(s) to review</a>` : "") +
+        (deleted.length ? ` · ${deleted.length} sweep find(s) deleted <a href="#" id="d-sweep-restore" title="Bring every deleted sweep find back (unreviewed)">restore</a>` : "") +
         (r.n_judged < r.n_objects ? ` · <span class="err">${r.n_objects - r.n_judged} not judged: counts incomplete</span>` : "") +
         (DET.spend ? ` · <span title="Estimated judge spend; see the Cost tab">≈ ${dUsd(DET.spend.run_usd)} spent (run) · ${dUsd(DET.spend.all_usd)} (all runs)` +
           (DET.spend.recent[0]?.usd_per_request != null ? ` · last ${dUsd(DET.spend.recent[0].usd_per_request, 5)}/call` : "") + "</span>" : "") +
@@ -1592,6 +1626,14 @@
             Object.entries(m.n_generic_dropped).map(([k, n]) => `${dEsc(k)} ${n}`).join(", ") + "</span>"
           : "");
       D$("d-sweep-next")?.addEventListener("click", (e) => {e.preventDefault(); nextSweepFind();});
+      D$("d-sweep-restore")?.addEventListener("click", (e) => {e.preventDefault(); restoreSweepFinds(deleted);});
+    }
+
+    async function restoreSweepFinds(ids) {
+      try {
+        for (const id of ids) await detApi("/api/det/sweep_review", {}, {miss_id: id, decision: "clear", judge: DET.view.report.judge});
+        await loadDetView(true);
+      } catch (err) {alert(err.message);}
     }
 
     // ---- image with boxes ----
@@ -1767,6 +1809,12 @@
     function renderSweepDetail(id) {
       const v = DET.view, s = v.sweep.find((x) => x.miss_id === id);
       if (!s) {
+        if (DET.deletedId === id) {
+          D$("d-detail").innerHTML = `<p class="help">Sweep find ${dEsc(id)} deleted: not counted, not drawn.</p>` +
+            `<p><button class="plain" id="d-sw-undelete">Undo</button></p><p class="err" id="d-sw-err"></p>`;
+          D$("d-sw-undelete").onclick = () => {DET.deletedId = null; reviewSweepFind(id, "clear");};
+          return;
+        }
         const covered = DET.boxSaved === id;
         D$("d-detail").innerHTML = `<p class="help">${covered
           ? "With the corrected box this logo overlaps a model's box: it counts as found by that model, no longer as a sweep miss."
@@ -1785,11 +1833,12 @@
         (s.visible_text ? `<p class="help">visible text: ${dEsc(s.visible_text)}</p>` : "") +
         `<p>Status: <b>${dEsc(SWEEP_STATE[s.review || "pending"])}</b></p>` + sweepBoxSection(s) +
         `<p class="row"><button class="act" id="d-sw-accept" ${s.review === "accept" ? "disabled" : ""} title="Keep it: a logo every model missed (FN for each)">✓ Real logo, missed</button>` +
-        `<button class="act" id="d-sw-reject" ${s.review === "reject" ? "disabled" : ""} title="The VLM was wrong: drop this find from every count">✗ Not a logo — remove</button>` +
+        `<button class="act" id="d-sw-reject" ${s.review === "reject" ? "disabled" : ""} title="The VLM was wrong: drop this find from every count (stays on the image, faint)">✗ Not a logo — remove</button>` +
+        `<button class="plain" id="d-sw-delete" title="Delete this box completely: not counted, not drawn, not listed (restore from the summary line)">🗑 Delete</button>` +
         (s.review ? `<button class="plain" id="d-sw-clear" title="Back to not reviewed (counts as FN)">undo</button>` : "") + `</p>` +
         (left ? `<p><button class="plain" id="d-sw-next">next unreviewed (${left} left) →</button></p>` : "") +
         `<p class="err" id="d-sw-err"></p>`;
-      for (const [btn, decision] of [["d-sw-accept", "accept"], ["d-sw-reject", "reject"], ["d-sw-clear", "clear"]]) {
+      for (const [btn, decision] of [["d-sw-accept", "accept"], ["d-sw-reject", "reject"], ["d-sw-delete", "delete"], ["d-sw-clear", "clear"]]) {
         const el = D$(btn);
         if (el) el.onclick = () => reviewSweepFind(id, decision);
       }
@@ -1873,6 +1922,7 @@
     }
 
     async function reviewSweepFind(id, decision) {
+      if (decision === "delete") DET.deletedId = id;
       try {
         await detApi("/api/det/sweep_review", {}, {miss_id: id, decision, judge: DET.view.report.judge});
         await loadDetView(true);  // counts change: rejected finds stop being FN
@@ -2305,7 +2355,7 @@
     }
 
     async function loadItems() {
-      const data = await api(`/api/items?${query()}`);
+      const data = await withLoading(api(`/api/items?${query()}`), "Loading crops…");
       items = data.items; total = data.total; sel = Math.min(sel, Math.max(0, items.length - 1));
       $("page").textContent = total ? `${offset + 1}–${offset + items.length} of ${total}` : "0";
       render();
@@ -2588,12 +2638,12 @@
       }
       if (name === "brands") {
         loadBrandStats().catch((err) => alert(err.message));
-        const rows = await api("/api/brand_changes");
+        const rows = await withLoading(api("/api/brand_changes"), "Loading brand changes…");
         if (!rows.length) {$("brands").innerHTML = "<tr><td>Run Resolve first.</td></tr>"; return;}
         table($("brands"), rows, ["brand", "before", "kept", "relabelled_out", "relabelled_in", "removed", "pending", "after", "delta"]);
       }
       if (name === "log") {
-        const rows = await api("/api/changes");
+        const rows = await withLoading(api("/api/changes"), "Loading change log…");
         if (!rows.length) {$("log").innerHTML = "<tr><td>No labels yet.</td></tr>"; return;}
         table($("log"), rows, ["ts", "crop_id", "brand", "previous_verdict", "verdict", "suggested_brand", "judge_verdict", "note"]);
       }
@@ -2687,7 +2737,7 @@
     }
 
     async function loadBrandStats() {
-      const st = await api(`/api/brand_stats?${brandStatsQuery(0)}`);
+      const st = await withLoading(api(`/api/brand_stats?${brandStatsQuery(0)}`), "Loading brand stats…");
       bsBrands = st.brands; bsLast = st;
       const o = st.overall, V = st.verdicts, judged = o.judged || 0;
       const hv = o.human_vs_vlm;
@@ -2919,7 +2969,7 @@
     }
 
     async function loadSuite() {
-      REG.info = await regApi("/api/reg/suite");
+      REG.info = await withLoading(regApi("/api/reg/suite"), "Loading suite…");
       const done = REG.info.entries.filter((e) => e.status === "done").map((e) => e.alias);
       fillOptions(D$("r-ref"), done, "—", done.length > 1 ? done[0] : "");
       fillOptions(D$("r-tgt"), done, "—", done.length > 1 ? done[done.length - 1] : "");
@@ -2957,8 +3007,8 @@
 
     async function loadReport() {
       const suite = REG.suite;
-      const report = await regApi("/api/reg/report", {thresholds: thrParam(REG.thr), judge: D$("r-judge").value,
-        reference: D$("r-ref").value, target: D$("r-tgt").value});
+      const report = await withLoading(() => regApi("/api/reg/report", {thresholds: thrParam(REG.thr), judge: D$("r-judge").value,
+        reference: D$("r-ref").value, target: D$("r-tgt").value}), `Loading ${suite} report…`);
       if (suite !== REG.suite) return;
       REG.report = report; REG.reportAt = Date.now();
       thresholdSliders(D$("r-thrs"), report.kind_thresholds, (kind, t) => {
@@ -3323,13 +3373,20 @@
       $("home-reg-note").textContent = r.available ? `suites in ${r.runs_dir} · highfive at ${r.highfive_dir}` : "Not available";
     }
 
+    const ROUTE_LABELS = {gallery: "Loading gallery…", reg: "Loading regression suite…", det: "Loading detection eval…", cost: "Loading costs…"};
     async function route() {
+      const app = location.hash.split("?")[0].replace(/^#\/?/, "").split("/")[0];
+      await withLoading(routeTo, ROUTE_LABELS[app] || "Loading…");
+    }
+
+    async function routeTo() {
       const [app, ...rest] = location.hash.split("?")[0].replace(/^#\/?/, "").split("/").map(decodeURIComponent);
       const t = hashQuery().get("t");  // thresholds per model kind (suite) or per model (run)
       try {
         if (app === "gallery" && MODE.gallery.available) {
-          showTab({brands: "brands", log: "log", cost: "cost"}[rest[0]] || "crops");
+          const shown = showTab({brands: "brands", log: "log", cost: "cost"}[rest[0]] || "crops");
           await initGallery();
+          await shown;
         } else if (app === "reg" && MODE.regress?.available) {
           await initReg();
           if (t != null) REG.thr = parseThr(t);

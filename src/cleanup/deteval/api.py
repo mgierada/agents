@@ -19,6 +19,7 @@ from cleanup.deteval.build import (
 )
 from cleanup.deteval.config import DetEvalSettings, DetRunPaths
 from cleanup.deteval.metrics import (
+    SWEEP_DELETE,
     active_overrides,
     evaluate,
     miss_id,
@@ -33,7 +34,8 @@ from cleanup.gallery.pricing import spend_report
 UPLOADS_DIR = "_uploads"
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
-SWEEP_DECISIONS: tuple[str, ...] = ("accept", "reject", "clear")
+# delete: the find is gone (not counted, drawn or listed); clear undoes any decision.
+SWEEP_DECISIONS: tuple[str, ...] = ("accept", "reject", "delete", "clear")
 SWEEP_CROP_PREFIX = "sweep_"
 # Every count (the runs grid pools them per model) and the per-run rates.
 CARD_FIELDS: tuple[str, ...] = (
@@ -337,6 +339,16 @@ def det_view(
         "sweep": [
             f | {"crop": sweep_crop_url(url_run or run, f["miss_id"], f.get("box_edited"))}
             for f in finds
+        ],
+        "sweep_deleted": [
+            f["miss_id"]
+            for f in sweep_finds(
+                sweep_rows(loaded),
+                report.judge,
+                jsonl.read(loaded.paths.sweep_reviews),
+                include_deleted=True,
+            )[1]
+            if f["review"] == SWEEP_DELETE
         ],
         "image": f"/det/{url_run or run}/{loaded.meta['image_file']}",
     }
