@@ -50,6 +50,7 @@ from cleanup.gallery.server import (
     det_get,
     det_post,
     det_thumb_file,
+    page,
     static_asset,
     ui_mode,
 )
@@ -1040,3 +1041,14 @@ def test_page_assets_are_served_and_nothing_else() -> None:
     assert static_asset("index.html") is None  # the page itself is served at /
     assert static_asset("../server.py") is None
     assert static_asset("missing.css") is None
+
+
+def test_every_asset_the_page_links_is_served() -> None:
+    """The page's stylesheet and scripts (static/*.css, *.js) all resolve."""
+    html: str = page().decode()
+    linked: list[str] = re.findall(r'(?:href|src)="/static/([^"]+)"', html)
+    assert "app.css" in linked and "app.js" in linked and len(linked) >= 7
+    for name in linked:
+        asset = static_asset(name)
+        assert asset is not None, name
+        assert asset[1].startswith("text/css" if name.endswith(".css") else "text/javascript")

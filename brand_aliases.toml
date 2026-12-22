@@ -2,3 +2,4 @@
 # Used by detection eval and regression when comparing brands (case and punctuation
 # ignored). Added from the UI (object detail) or by hand.
 "Choice Hotels" = "choice_hotels_group"
+"Bally Bet" = "bally_sports"
