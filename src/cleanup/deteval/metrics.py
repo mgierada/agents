@@ -36,7 +36,6 @@ from cleanup.gallery import jsonl
 
 CURVE_STEPS = 100
 NON_ALNUM = r"[^a-z0-9]"
-STATUSES: tuple[str, ...] = ("tp", "fp", "fn", "tn")
 
 
 class ModelMetrics(BaseModel):
@@ -80,38 +79,6 @@ class CurvePoint(BaseModel):
     tp: int
 
 
-class LabelRow(BaseModel):
-    """A model's boxes >= threshold with one label."""
-
-    model: str
-    label: str
-    emitted: int
-    tp: int
-    fp: int
-    id_tp: int
-    id_fp: int
-    fp_share: float | None
-
-
-class ConfusionRow(BaseModel):
-    """How often a model's label met a judged outcome (brand, unrecognisable, not_a_logo)."""
-
-    model: str
-    label: str
-    judged: str
-    n: int
-
-
-class JudgeAgreement(BaseModel):
-    """Agreement of two judges on the objects both judged."""
-
-    judge_a: str
-    judge_b: str
-    objects: int
-    logo_agree: float | None
-    brand_agree: float | None
-
-
 class EvalReport(BaseModel):
     """Everything `report` and the UI show for one run, judge and threshold."""
 
@@ -131,9 +98,6 @@ class EvalReport(BaseModel):
     sweep_done: bool
     models: list[ModelMetrics]
     curve: list[CurvePoint]
-    labels: list[LabelRow]
-    confusion: list[ConfusionRow]
-    agreement: list[JudgeAgreement]
 
 
 def ratio(numerator: int, denominator: int) -> float | None:
@@ -585,80 +549,6 @@ def curve(
     return points
 
 
-def label_rows(dets: pl.DataFrame) -> list[LabelRow]:
-    """Per model and label: boxes >= threshold, TP / FP, brand correct / wrong."""
-    emitted: pl.DataFrame = dets.filter(pl.col("status") != "below")
-    if emitted.is_empty():
-        return []
-    table: pl.DataFrame = (
-        emitted.group_by("model", "label")
-        .agg(
-            emitted=pl.len(),
-            tp=(pl.col("status") == "tp").sum(),
-            fp=pl.col("status").is_in(["fp", "duplicate"]).sum(),
-            id_tp=(pl.col("id_status") == "tp").sum(),
-            id_fp=pl.col("id_status").str.starts_with("fp").sum(),
-        )
-        .sort(["model", "emitted", "label"], descending=[False, True, False])
-    )
-    return [
-        LabelRow(**row, fp_share=ratio(row["fp"], row["tp"] + row["fp"]))
-        for row in table.iter_rows(named=True)
-    ]
-
-
-def confusion_rows(dets: pl.DataFrame) -> list[ConfusionRow]:
-    """Per model: label vs what the judge saw, for judged boxes >= threshold."""
-    judged: pl.DataFrame = dets.filter(
-        pl.col("status").is_in(["tp", "fp", "duplicate"]) & pl.col("verdict").is_not_null()
-    )
-    if judged.is_empty():
-        return []
-    outcome: pl.Expr = (
-        pl.when(pl.col("verdict") == "identified")
-        .then(pl.col("brand"))
-        .otherwise(pl.col("verdict"))
-    )
-    table: pl.DataFrame = (
-        judged.with_columns(judged=outcome)
-        .group_by("model", "label", "judged")
-        .agg(n=pl.len())
-        .sort(["model", "n", "label"], descending=[False, True, False])
-    )
-    return [ConfusionRow(**row) for row in table.iter_rows(named=True)]
-
-
-def agreement(rows: list[dict[str, Any]], judges: list[str]) -> list[JudgeAgreement]:
-    """Pairwise agreement of judges on is-a-logo and on the brand (newest verdict each)."""
-    latest: dict[str, dict[str, dict[str, Any]]] = {
-        j: jsonl.latest_by([r for r in rows if r["judge"] == j], "object_id") for j in judges
-    }
-    result: list[JudgeAgreement] = []
-    for i, a in enumerate(judges):
-        for b in judges[i + 1 :]:
-            shared: list[str] = sorted(set(latest[a]) & set(latest[b]))
-            logo: int = sum(
-                (latest[a][o]["verdict"] in LOGO_LABELS) == (latest[b][o]["verdict"] in LOGO_LABELS)
-                for o in shared
-            )
-            brand: int = sum(outcome(latest[a][o]) == outcome(latest[b][o]) for o in shared)
-            result.append(
-                JudgeAgreement(
-                    judge_a=a,
-                    judge_b=b,
-                    objects=len(shared),
-                    logo_agree=ratio(logo, len(shared)),
-                    brand_agree=ratio(brand, len(shared)),
-                )
-            )
-    return result
-
-
-def outcome(row: dict[str, Any]) -> str:
-    """A verdict row as one comparable value: the normalised brand or the verdict."""
-    return norm(row.get("brand", "")) if row["verdict"] == "identified" else row["verdict"]
-
-
 def evaluate(
     loaded: LoadedRun,
     judge: str | None,
@@ -701,8 +591,5 @@ def evaluate(
         sweep_done=sweep_done,
         models=metrics,
         curve=curve(loaded, truth, generic, misses) if with_curve else [],
-        labels=label_rows(dets),
-        confusion=confusion_rows(dets),
-        agreement=agreement(rows, [j for j in judges if any(r["judge"] == j for r in rows)]),
     )
     return report, dets, objs

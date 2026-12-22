@@ -117,6 +117,10 @@ class RegressSettings(BaseSettings):
     # tracking URI and token, EMBEDDINGS_DB_URL, ...) is only exported there, by direnv.
     direnv: bool = True
     presets: Path = Path("regress_presets.toml")
+    # Score threshold per model kind that views, reports and the CLI start at (the sliders and
+    # --threshold override it). A kind not listed starts at the lowest confidence its entries
+    # were predicted with.
+    view_thresholds: dict[str, float] = {"yolov8": 0.5}
     # Strip `___vN` brand-variation suffixes before comparing labels (pickup and status).
     normalize_variations: bool = False
     # Lines of the prediction log the UI shows.
@@ -146,7 +150,7 @@ class ModelSpec(BaseModel):
 
     mlflow_model_uri: str = Field(min_length=1)
     model_kind: Literal["yolov8", "rfdetr"] = "yolov8"
-    confidence_threshold: float = Field(default=0.3, ge=0.0, le=1.0)
+    confidence_threshold: float = Field(default=0.5, ge=0.0, le=1.0)
     brand_agnostic: bool = True
     num_classes: int | None = None
     identify_logos: bool = False

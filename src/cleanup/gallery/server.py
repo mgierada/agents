@@ -65,6 +65,7 @@ from cleanup.regress.api import (
 )
 from cleanup.regress.api import review as reg_review
 from cleanup.regress.config import RegressSettings, Suite
+from cleanup.regress.metrics import suite_entry_thresholds
 from cleanup.regress.predict import stop
 from cleanup.regress.review import SuiteScope
 from cleanup.regress.suite import TruthImage, load_truth
@@ -478,6 +479,14 @@ class DetRegistry:
             raise ValueError(f"unknown detection-eval run {name!r}")
         return settings, run
 
+    def default_thresholds(self, name: str | None) -> dict[str, float]:
+        """A suite image's per-model thresholds before you move a slider: each entry at its
+        model kind's view threshold (empty for a detection-eval run)."""
+        if self.regress is None or not (name or "").startswith(REG_RUN_PREFIX):
+            return {}
+        suite_name: str = (name or "").removeprefix(REG_RUN_PREFIX).partition(".")[0]
+        return suite_entry_thresholds(self.regress.suite(suite_name), self.regress.view_thresholds)
+
     def targets(self, name: str | None) -> list[str] | None:
         """Ground-truth target brands of a suite image (`rg.<suite>.<stem>`); None otherwise.
 
@@ -514,7 +523,7 @@ def det_get(det: DetRegistry, path: str, query: dict[str, str]) -> Any:
             threshold=query_threshold(det, query),
             with_curve=query.get("curve", "1") != "0",
             url_run=name if settings is not det.settings else None,
-            per_model=query_thresholds(query),
+            per_model=det.default_thresholds(name) | query_thresholds(query),
         ) | {"targets": det.targets(name)}
     if path == "/api/det/progress":
         return det_progress(settings, run)
@@ -771,6 +780,11 @@ def make_handler(
             query: dict[str, str] = {k: v[-1] for k, v in parse_qs(url.query).items()}
             if url.path in ("/", "/index.html"):
                 return self.send_bytes(page(), "text/html; charset=utf-8")
+            if url.path.startswith(STATIC_PREFIX):
+                asset: tuple[bytes, str] | None = static_asset(url.path.removeprefix(STATIC_PREFIX))
+                if asset is None:
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+                return self.send_bytes(*asset)
             if url.path == "/api/mode":
                 return self.send_json(ui_mode(registry, det, gallery_note, reg))
             if url.path == "/api/cost":
@@ -925,6 +939,20 @@ def make_handler(
 def page() -> bytes:
     """The single-page UI."""
     return resources.files("cleanup.gallery").joinpath("static/index.html").read_bytes()
+
+
+STATIC_PREFIX = "/static/"
+# The page's own assets (static/<name>) and their content types.
+STATIC_TYPES: dict[str, str] = {".css": "text/css; charset=utf-8", ".js": "text/javascript"}
+
+
+def static_asset(name: str) -> tuple[bytes, str] | None:
+    """A file of static/ (stylesheet or script) with its content type; None for any other."""
+    kind: str | None = STATIC_TYPES.get(Path(name).suffix)
+    if kind is None or not SAFE_NAME.match(name):
+        return None
+    asset = resources.files("cleanup.gallery").joinpath("static", name)
+    return (asset.read_bytes(), kind) if asset.is_file() else None
 
 
 def human_labels(state: RunState) -> dict[str, dict[str, Any]]:

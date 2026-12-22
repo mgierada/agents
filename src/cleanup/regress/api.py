@@ -147,7 +147,8 @@ def reg_report(
     report: SuiteReport = suite_report(
         det,
         suite,
-        kind_thresholds=parse_thresholds([p for p in query.get("thresholds", "").split(",") if p]),
+        kind_thresholds=settings.view_thresholds
+        | parse_thresholds([p for p in query.get("thresholds", "").split(",") if p]),
         judge=query.get("judge") or None,
         reference=query.get("reference") or None,
         target=query.get("target") or None,

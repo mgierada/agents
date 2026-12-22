@@ -363,11 +363,11 @@ name `<run>_<model_id>.json`, which also gives the default run name and alias.
   for every model (approximate location). The VLM can be wrong, so finds are reviewed by a
   human in the UI: click a dotted sweep box to see its crop, then **✓ real logo** or **✗ not a
   logo**. Unreviewed finds still count; rejected ones drop out of every count (UI, report,
-  CI gates) and stay on the image faint grey (click to undo). Decisions go to
+  CI gates) and stay on the image faint grey (click to undo); **🗑 Delete** removes a find
+  completely (restore from the summary line). Decisions go to
   `sweep_reviews.jsonl` (newest wins); a new sweep's finds need a new review.
 - `review` is resumable and skips objects the judge already judged; `--rejudge` repeats them.
-  Each judge's verdicts are kept; `report --judge` picks one, and judges are compared
-  (agreement table).
+  Each judge's verdicts are kept; `report --judge` (UI: judge) picks the one scored.
 - **Cost**, tracked like the gallery: every review / single-crop judge logs its token usage to
   `review_log.jsonl` (a running or killed review's spend is read from
   `review_progress.json`). `review` and `run` print this review's, the run's and all runs'
@@ -451,9 +451,12 @@ image. UI: `make ui`, then *Regression*; the same steps run from the CLI.
   Judged recall is relative to every entry's objects, so adding an entry can lower the others'.
 
 - **Thresholds**: one score threshold per model kind (yolov8, rfdetr: their scores differ),
-  starting at the lowest confidence the kind's entries were predicted with. The image view has
-  one slider per model, opened at the suite's values. Both are kept in the URL (`?t=`). CLI:
-  `--threshold 0` (every kind) or `--threshold rfdetr=0.1` (repeat per kind).
+  starting at the kind's view threshold (`view_thresholds`, default yolov8 0.5; env
+  `CLEANUP_REGRESS_VIEW_THRESHOLDS='{"yolov8": 0.5}'`), else at the lowest confidence the
+  kind's entries were predicted with. The image view has one slider per model, starting at the
+  same values (also when opened directly). Both are kept in the URL (`?t=`). CLI:
+  `--threshold 0` (every kind) or `--threshold rfdetr=0.1` (repeat per kind). The prediction
+  confidence of new entries is the preset's `confidence_threshold` (yolov8 0.5).
 - **Cost**: the Regression page has *Runs* and *Cost* subtabs; a suite's cost counts its suite
   reviews and every single-image judge / sweep. The top-level *Cost* page sums the estimated
   judge spend of every app the UI serves (gallery cleanup, detection eval, regression tests),
@@ -468,7 +471,7 @@ uv run cleanup regress predict --suite submodel_1 --preset yolov8 \
   --mlflow-model-uri runs:/8baece93d3254f4bbba644c5ec89929d/hf_yolov8_model
 uv run cleanup regress review --suite submodel_1 --judge claude:claude-haiku-5-5 --sweep
 uv run cleanup regress report --suite submodel_1 --reference 8baece93 --target b3a67eb8_with_db \
-  --threshold yolov8=0.3 --threshold rfdetr=0.1
+  --threshold yolov8=0.5 --threshold rfdetr=0.1
 uv run cleanup regress run --suite submodel_1 --preset rfdetr_db --mlflow-model-uri ... --reference 8baece93
 uv run cleanup regress entries --suite submodel_1
 uv run cleanup regress ingest --suite submodel_1 --alias <alias>   # finish a crashed ingest

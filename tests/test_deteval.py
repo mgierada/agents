@@ -50,6 +50,7 @@ from cleanup.gallery.server import (
     det_get,
     det_post,
     det_thumb_file,
+    static_asset,
     ui_mode,
 )
 from tests.conftest import write_image
@@ -618,7 +619,7 @@ def test_unjudged_objects_are_not_counted(
 
 
 @pytest.mark.usefixtures("fake_judge")
-def test_second_judge_is_scored_separately_and_compared(
+def test_second_judge_is_scored_separately(
     settings: DetEvalSettings, inputs: dict[str, Path]
 ) -> None:
     init(settings, inputs)
@@ -630,8 +631,6 @@ def test_second_judge_is_scored_separately_and_compared(
 
     assert report.judge == "ollama:other"
     assert report.judges == [settings.judge, "ollama:other"]
-    assert report.agreement[0].objects == 4
-    assert report.agreement[0].brand_agree == 1.0
 
 
 # ---- report / CI ------------------------------------------------------------------------
@@ -1033,3 +1032,11 @@ def test_a_deleted_sweep_find_is_gone_until_restored(
 
     det_sweep_review(settings, "r1", review | {"decision": "clear"})
     assert sweep_missed(settings) == 1
+
+
+def test_page_assets_are_served_and_nothing_else() -> None:
+    css = static_asset("app.css")
+    assert css is not None and css[1].startswith("text/css") and b":root" in css[0]
+    assert static_asset("index.html") is None  # the page itself is served at /
+    assert static_asset("../server.py") is None
+    assert static_asset("missing.css") is None

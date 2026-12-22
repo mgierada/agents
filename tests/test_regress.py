@@ -648,35 +648,58 @@ def test_each_model_kind_has_its_own_threshold(
     suite: Suite, det: DetEvalSettings, two_kinds: None
 ) -> None:
     report = suite_report(det, suite)  # defaults: each kind at its entries' lowest confidence
-    assert report.kind_thresholds == {"yolov8": 0.3, "rfdetr": 0.05}
-    assert report.thresholds == {"a": 0.3, "c": 0.05}
+    assert report.kind_thresholds == {"yolov8": 0.5, "rfdetr": 0.05}
+    assert report.thresholds == {"a": 0.5, "c": 0.05}
     assert {p.entry: p.n_recalled for p in report.pickup} == {"a": 1, "c": 3}
 
     raised = suite_report(det, suite, {"rfdetr": 0.13})
-    assert raised.kind_thresholds == {"yolov8": 0.3, "rfdetr": 0.13}
+    assert raised.kind_thresholds == {"yolov8": 0.5, "rfdetr": 0.13}
     assert {p.entry: p.n_recalled for p in raised.pickup} == {"a": 1, "c": 1}
     judged = {m.model: m for m in raised.judged}
-    assert (judged["a"].threshold, judged["c"].threshold) == (0.3, 0.13)
+    assert (judged["a"].threshold, judged["c"].threshold) == (0.5, 0.13)
     assert judged["c"].emitted == 1  # only aaa111's 0.15 box is >= 0.13
 
 
-def test_cli_threshold_for_every_kind_or_one(suite: Suite, two_kinds: None) -> None:
-    assert kind_thresholds(suite, ["0"]) == {"yolov8": 0.0, "rfdetr": 0.0}
-    assert kind_thresholds(suite, ["0.2", "rfdetr=0.1"]) == {"yolov8": 0.2, "rfdetr": 0.1}
+def test_cli_threshold_for_every_kind_or_one(
+    settings: RegressSettings, suite: Suite, two_kinds: None
+) -> None:
+    assert kind_thresholds(settings, suite, []) == {"yolov8": 0.5}  # the configured view one
+    assert kind_thresholds(settings, suite, ["0"]) == {"yolov8": 0.0, "rfdetr": 0.0}
+    assert kind_thresholds(settings, suite, ["0.2", "rfdetr=0.1"]) == {
+        "yolov8": 0.2,
+        "rfdetr": 0.1,
+    }
     with pytest.raises(typer.BadParameter):
-        kind_thresholds(suite, ["rfdetr=x"])
+        kind_thresholds(settings, suite, ["rfdetr=x"])
 
 
 def test_api_report_takes_kind_thresholds(settings: RegressSettings, two_kinds: None) -> None:
     reg = RegRegistry(settings=settings, det=DetEvalSettings())
     report = reg_get(reg, "/api/reg/report", {"suite": "submodel_1", "thresholds": "rfdetr:0.13"})
-    assert report["kind_thresholds"] == {"yolov8": 0.3, "rfdetr": 0.13}
+    assert report["kind_thresholds"] == {"yolov8": 0.5, "rfdetr": 0.13}
     view = det_get(
         DetRegistry(settings=reg.det, regress=settings),
         "/api/det/view",
         {"det_run": "rg.submodel_1.aaa111", "thresholds": "a:0.3,c:0.13", "curve": "0"},
     )
     assert view["report"]["thresholds"] == {"a": 0.3, "c": 0.13}
+
+
+def test_view_thresholds_set_where_every_view_of_a_kind_starts(
+    settings: RegressSettings, two_kinds: None
+) -> None:
+    """yolov8 is shown at its view threshold even when its entries were predicted lower."""
+    strict: RegressSettings = settings.model_copy(update={"view_thresholds": {"yolov8": 0.8}})
+    reg = RegRegistry(settings=strict, det=DetEvalSettings())
+    report = reg_get(reg, "/api/reg/report", {"suite": "submodel_1"})
+    assert report["kind_thresholds"] == {"yolov8": 0.8, "rfdetr": 0.05}
+
+    registry = DetRegistry(settings=reg.det, regress=strict)
+    image: dict[str, str] = {"det_run": "rg.submodel_1.aaa111", "curve": "0"}
+    opened = det_get(registry, "/api/det/view", image)  # opened directly, no ?t=
+    assert opened["report"]["thresholds"] == {"a": 0.8, "c": 0.05}
+    moved = det_get(registry, "/api/det/view", image | {"thresholds": "c:0.2"})
+    assert moved["report"]["thresholds"] == {"a": 0.8, "c": 0.2}  # only c was moved
 
 
 def test_swept_images_are_neither_judged_nor_swept_again_by_default(

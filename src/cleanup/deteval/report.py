@@ -330,32 +330,6 @@ def render_markdown(report: EvalReport, loaded: LoadedRun, spend: dict[str, Any]
         *(identification_line(m) for m in report.models),
         "",
     ]
-    if report.labels:
-        lines += [
-            "### Per label",
-            "",
-            "| model | label | boxes | TP | FP | FP share | ID TP / FP |",
-            "|---|---|---|---|---|---|---|",
-            *(
-                f"| {r.model} | {r.label} | {r.emitted} | {r.tp} | {r.fp} | "
-                f"{fmt_rate(r.fp_share)} | {r.id_tp} / {r.id_fp} |"
-                for r in report.labels
-            ),
-            "",
-        ]
-    if report.agreement:
-        lines += [
-            "### Judge agreement",
-            "",
-            "| judge A | judge B | objects | logo agree | brand agree |",
-            "|---|---|---|---|---|",
-            *(
-                f"| {a.judge_a} | {a.judge_b} | {a.objects} | {fmt_rate(a.logo_agree)} | "
-                f"{fmt_rate(a.brand_agree)} |"
-                for a in report.agreement
-            ),
-            "",
-        ]
     unjudged: int = max((m.unjudged for m in report.models), default=0)
     warning: list[str] = (
         [f"\n**{unjudged} object(s) not judged yet: counts are incomplete.**"] if unjudged else []

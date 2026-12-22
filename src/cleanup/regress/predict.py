@@ -35,7 +35,6 @@ HIGHFIVE_COMMAND = "run-predictions-highfive-urls"
 # Env of this process that must not leak into highfive's uv run (it would pick our venv).
 DROPPED_ENV: tuple[str, ...] = ("VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT")
 type EntryStatus = Literal["predicting", "ingesting", "done", "error", "cancelled"]
-FINAL_STATUSES: tuple[str, ...] = ("done", "error", "cancelled")
 
 
 class Manifest(BaseModel):

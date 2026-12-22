@@ -79,11 +79,11 @@ def settings_from(runs_dir: Path | None, highfive_dir: Path | None) -> RegressSe
     return RegressSettings(**given(runs_dir=runs_dir, highfive_dir=highfive_dir))
 
 
-def kind_thresholds(suite: Suite, values: list[str]) -> dict[str, float]:
-    """`--threshold` values as thresholds per model kind: a bare number sets every kind the
-    suite's entries use, `<kind>=<t>` one kind (later values win)."""
+def kind_thresholds(settings: RegressSettings, suite: Suite, values: list[str]) -> dict[str, float]:
+    """`--threshold` values over the configured view thresholds, per model kind: a bare number
+    sets every kind the suite's entries use, `<kind>=<t>` one kind (later values win)."""
     kinds: set[str] = {str(e.spec["model_kind"]) for e in list_entries(suite)}
-    found: dict[str, float] = {}
+    found: dict[str, float] = dict(settings.view_thresholds)
     try:
         for value in values:
             every: bool = "=" not in value and ":" not in value
@@ -265,7 +265,7 @@ def finish_report(
         result: SuiteReport = suite_report(
             det,
             suite,
-            kind_thresholds=kind_thresholds(suite, thresholds or []),
+            kind_thresholds=kind_thresholds(settings, suite, thresholds or []),
             judge=judge,
             reference=reference,
             target=target,

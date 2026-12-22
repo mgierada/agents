@@ -6,8 +6,6 @@ from pathlib import Path
 
 import polars as pl
 
-STRATA: tuple[str, ...] = ("suspect", "confusion_pair", "random")
-
 
 @dataclass(frozen=True)
 class Subset:

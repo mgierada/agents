@@ -131,11 +131,6 @@ def list_entries(suite: Suite) -> list[EntryInfo]:
     return sorted(infos, key=lambda e: e.created_at)
 
 
-def done_entries(suite: Suite) -> list[str]:
-    """Aliases of entries whose predictions are in every image run."""
-    return [e.alias for e in list_entries(suite) if e.status == "done"]
-
-
 def suite_judges(det: DetEvalSettings, suite: Suite) -> list[str]:
     """Judges with verdicts or a successful sweep in any image run, most rows first (a judge
     that only swept is offered too, so its sweep finds can be reviewed)."""
@@ -171,7 +166,7 @@ def suite_report(
         if name is not None and name not in entries:
             raise ValueError(f"no finished entry {name!r}; finished: {', '.join(entries)}")
     kinds: dict[str, float] = default_kind_thresholds(infos) | (kind_thresholds or {})
-    per_entry: dict[str, float] = {e.alias: kinds[entry_kind(e)] for e in infos}
+    per_entry: dict[str, float] = entry_thresholds(infos, kinds)
     judges: list[str] = suite_judges(det, suite)
     chosen: str | None = judge or (judges[0] if judges else None)
     truth: dict[str, TruthImage] = load_truth(suite)
@@ -196,6 +191,17 @@ def suite_report(
 def entry_kind(entry: EntryInfo) -> str:
     """The entry's model kind (yolov8, rfdetr)."""
     return str(entry.spec["model_kind"])
+
+
+def entry_thresholds(entries: list[EntryInfo], kinds: dict[str, float]) -> dict[str, float]:
+    """Each entry's score threshold: its model kind's in `kinds`, else the default."""
+    defaults: dict[str, float] = default_kind_thresholds(entries) | kinds
+    return {e.alias: defaults[entry_kind(e)] for e in entries}
+
+
+def suite_entry_thresholds(suite: Suite, kinds: dict[str, float]) -> dict[str, float]:
+    """Thresholds of the suite's finished entries for `kinds` (an image view's defaults)."""
+    return entry_thresholds([e for e in list_entries(suite) if e.status == "done"], kinds)
 
 
 def default_kind_thresholds(entries: list[EntryInfo]) -> dict[str, float]:

@@ -54,7 +54,7 @@ def render_markdown(report: SuiteReport) -> str:
 
 
 def kind_text(kinds: dict[str, float]) -> str:
-    """'yolov8 0.30 · rfdetr 0.10', or '–' without entries."""
+    """'yolov8 0.50 · rfdetr 0.10', or '–' without entries."""
     return " · ".join(f"{kind} {t:.2f}" for kind, t in kinds.items()) or "–"
 
 

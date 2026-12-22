@@ -19,7 +19,6 @@ from cleanup.vlm import image_block
 
 ObjectLabel = Literal["identified", "unrecognisable", "not_a_logo"]
 Confidence = Literal["low", "medium", "high"]
-OBJECT_LABELS: tuple[str, ...] = ("identified", "unrecognisable", "not_a_logo")
 # Verdicts meaning "there is a logo here".
 LOGO_LABELS: frozenset[str] = frozenset({"identified", "unrecognisable"})
 
