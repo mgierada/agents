@@ -7,25 +7,26 @@ const TAB_HASH = {
 };
 const TAB_APP = {
   home: "home", crops: "gallery", brands: "gallery", log: "gallery", cost: "gallery", "det-runs": "det", det: "det", "det-cost": "det",
-  reg: "reg", "reg-cost": "reg", "all-cost": "cost"
+  reg: "reg", "reg-cost": "reg", sample: "sample", "all-cost": "cost"
 };
 // A run detail and a suite carry their thresholds (?t=) when any differs from the default.
 const tQuery = (o) => Object.keys(o).length ? `?t=${thrParam(o)}` : "";
 const detThrSet = () => Object.fromEntries(Object.entries(runThresholds()).filter(([, t]) => t !== threshold()));
 const tabHash = (name) => name === "det" ? `#/det/run/${encodeURIComponent(DET.run || "")}${tQuery(detThrSet())}`
   : name === "reg" ? `#/reg/${encodeURIComponent(REG.suite || "")}${tQuery(REG.thr)}`
-    : name === "reg-cost" ? `#/reg/${encodeURIComponent(REG.suite || "")}/cost` : TAB_HASH[name];
+    : name === "reg-cost" ? `#/reg/${encodeURIComponent(REG.suite || "")}/cost`
+      : name === "sample" ? `#/sample${SM.name ? `/${encodeURIComponent(SM.name)}` : ""}` : TAB_HASH[name];
 let CURRENT_TAB = "home";
 const currentTab = () => CURRENT_TAB;
 
 async function showTab(name) {
   CURRENT_TAB = name;
   const app = TAB_APP[name];
-  for (const a of ["home", "gallery", "det", "reg", "cost"]) {
+  for (const a of ["home", "gallery", "det", "reg", "sample", "cost"]) {
     document.body.classList.toggle(`app-${a}`, a === app);
     $(`app-${a}`)?.classList.toggle("on", a === app);
   }
-  document.title = {home: "Cleanup", gallery: "Gallery cleanup", det: "Detection eval", reg: "Regression", cost: "Cost"}[app];
+  document.title = {home: "Cleanup", gallery: "Gallery cleanup", det: "Detection eval", reg: "Regression", sample: "Samples", cost: "Cost"}[app];
   // The run detail belongs to the Runs tab.
   document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === (name === "det" ? "det-runs" : name)));
   for (const t of Object.keys(TAB_APP)) $(`tab-${t}`).classList.toggle("hidden", t !== name);
@@ -59,6 +60,7 @@ async function showTab(name) {
 }
 
 // ---- start page and routing --------------------------------------------------------
+// #/sample[/<sample>] ·
 // #/ start page · #/gallery[/brands|log|cost] · #/det (runs) · #/det/run/<run> · #/det/cost
 let MODE = null, galleryReady = null;
 
@@ -71,15 +73,22 @@ function renderHome() {
   const r = MODE.regress || {};
   $("home-reg").classList.toggle("off", !r.available); $("app-reg").classList.toggle("off", !r.available);
   $("home-reg-note").textContent = r.available ? `suites in ${r.runs_dir} · highfive at ${r.highfive_dir}` : "Not available";
+  const s = MODE.sample || {};
+  $("home-sample").classList.toggle("off", !s.available); $("app-sample").classList.toggle("off", !s.available);
+  $("home-sample-note").textContent = s.available ? `${s.samples} sample${s.samples === 1 ? "" : "s"} in ${s.runs_dir}` : "Not available";
 }
 
-const ROUTE_LABELS = {gallery: "Loading gallery…", reg: "Loading regression suite…", det: "Loading detection eval…", cost: "Loading costs…"};
+const ROUTE_LABELS = {gallery: "Loading gallery…", reg: "Loading regression suite…", sample: "Loading samples…", det: "Loading detection eval…", cost: "Loading costs…"};
 async function route() {
   const app = location.hash.split("?")[0].replace(/^#\/?/, "").split("/")[0];
   await withLoading(routeTo, ROUTE_LABELS[app] || "Loading…");
 }
 
+// Navigations so far. A slow page (regression report) can finish loading after the user has gone
+// elsewhere: only the newest navigation may show its tab.
+let ROUTE_SEQ = 0;
 async function routeTo() {
+  const seq = ++ROUTE_SEQ, outdated = () => seq !== ROUTE_SEQ;
   const [app, ...rest] = location.hash.split("?")[0].replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   const t = hashQuery().get("t");  // thresholds per model kind (suite) or per model (run)
   try {
@@ -89,25 +98,35 @@ async function routeTo() {
       await shown;
     } else if (app === "reg" && MODE.regress?.available) {
       await initReg();
+      if (outdated()) return;
       if (t != null) REG.thr = parseThr(t);
       const suite = rest[0] || REG.suite || REG.config.suites.find((x) => x.available)?.name;
       // The Cost subtab needs no suite report: switching to it from Runs does not reload one.
       if (rest[1] === "cost" && suite === REG.suite) showTab("reg-cost");
-      else {await openSuite(suite); showTab(rest[1] === "cost" ? "reg-cost" : "reg");}
+      else {await openSuite(suite); if (outdated()) return; showTab(rest[1] === "cost" ? "reg-cost" : "reg");}
+    } else if (app === "sample" && MODE.sample?.available) {
+      await initSample();
+      if (outdated()) return;
+      await openSample(rest[0]);
+      if (outdated()) return;
+      showTab("sample");
     } else if (app === "cost") {
       showTab("all-cost");
     } else if (app === "det") {
       await initDet();
+      if (outdated()) return;
       if (rest[0] === "cost") showTab("det-cost");
       else if (rest[0] === "run" && rest[1]) {
         if (t != null) DET.thr = {...DET.thr, ...parseThr(t)};
-        await openDetRun(rest[1]); showTab("det");
+        await openDetRun(rest[1]);
+        if (outdated()) return;
+        showTab("det");
       }
       else {showTab("det-runs"); await loadCards();}
     } else {
       renderHome(); showTab("home");
     }
-  } catch (err) {alert(err.message);}
+  } catch (err) {if (!outdated()) alert(err.message);}
 }
 
 (async () => {

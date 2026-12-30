@@ -3,7 +3,7 @@
 // images. An image opens in the detection-eval view as run rg.<suite>.<stem>.
 const REG = {
   suite: null, config: null, info: null, report: null, order: [], shown: 0, statusFilter: null,
-  timer: null, poll: null, ready: null, logAlias: null, wasRunning: false, reportAt: 0,
+  timer: null, poll: null, ready: null, wasRunning: false, reportAt: 0,
   thr: {},  // thr: score threshold per model kind the user set (URL ?t=); others: server default
   sel: -1, rows: [], lastStem: null
 };  // keyboard-highlighted card, rows shown, image last opened
@@ -68,15 +68,12 @@ function initReg() {
     D$("r-sweep").onclick = () => startRegReview({objects: false, sweep: true});
     D$("r-cancel").onclick = cancelPredict;
     D$("r-new").onclick = openNewEntry;
-    D$("r-f-preset").onchange = fillEntryForm;
-    D$("r-f-start").onclick = startEntry;
     D$("r-vlm").onchange = () => {
       D$("r-vlm-other").classList.toggle("hidden", D$("r-vlm").value !== OTHER_JUDGE);
       loadRegPlan();
     };
     D$("r-vlm-other").onchange = loadRegPlan;
     for (const id of ["r-rejudge", "r-resweep"]) D$(id).onchange = loadRegPlan;
-    D$("r-log-refresh").onclick = () => showEntryLog(REG.logAlias);
   })();
   return REG.ready;
 }
@@ -368,11 +365,12 @@ function openRegSel() {
   card.click();
 }
 
-// Image view of a suite image: previous / next image of the regression grid's order.
+// Image view of a suite or sample image: previous / next image of its grid's order.
 function stepSuiteImage(step) {
-  const order = REG.order || [], i = order.indexOf(DET.run);
+  const sample = DET.run.startsWith("sm.");
+  const order = sample ? SM.order : REG.order || [], i = order.indexOf(DET.run);
   if (i < 0 || !order[i + step]) return;
-  REG.lastStem = order[i + step].split(".").slice(2).join(".");
+  if (!sample) REG.lastStem = order[i + step].split(".").slice(2).join(".");
   location.hash = `#/det/run/${encodeURIComponent(order[i + step])}`;
 }
 
@@ -385,7 +383,7 @@ document.addEventListener("keydown", (e) => {
     const step = {ArrowRight: 1, l: 1, ArrowLeft: -1, h: -1, ArrowDown: cols, j: cols, ArrowUp: -cols, k: -cols}[k];
     if (step) {e.preventDefault(); moveRegSel(step);}
     else if (k === "Enter" && REG.sel >= 0) {e.preventDefault(); openRegSel();}
-  } else if (currentTab() === "det" && DET.run?.startsWith("rg.")) {
+  } else if (currentTab() === "det" && /^(rg|sm)\./.test(DET.run || "")) {
     const step = {ArrowRight: 1, l: 1, ArrowLeft: -1, h: -1}[k];
     if (step) {e.preventDefault(); stepSuiteImage(step);}
   }
@@ -485,17 +483,37 @@ async function cancelPredict() {
 }
 
 function openNewEntry() {
-  D$("r-f-suite").textContent = REG.suite;
+  openEntryForm({
+    title: `New regression entry ${REG.suite}`, config: REG.config,
+    start: async (body) => {
+      const res = await regApi("/api/reg/predict", {}, body);
+      REG.wasRunning = true;
+      await loadSuite();
+      await watchRegJob();
+      showEntryLog(res.alias);
+    }
+  });
+}
+
+// The model form, shared with the Samples page: {title, config: presets and spec defaults,
+// start(body): sends the form}.
+let ENTRY_FORM = null;
+function openEntryForm(form) {
+  ENTRY_FORM = form;
+  D$("r-f-title").textContent = form.title;
   D$("r-f-preset").innerHTML = `<option value="">(no preset)</option>` +
-    Object.keys(REG.config.presets).map((p) => `<option value="${dEsc(p)}">${dEsc(p)}</option>`).join("");
+    Object.keys(form.config.presets).map((p) => `<option value="${dEsc(p)}">${dEsc(p)}</option>`).join("");
   D$("r-f-err").textContent = "";
   fillEntryForm();
   D$("r-dlg").showModal();
 }
 
-// The spec fields from the defaults overlaid with the chosen preset.
+// The spec fields from the defaults overlaid with the chosen preset, and its model URI if it
+// has one.
 function fillEntryForm() {
-  const values = {...REG.config.spec_defaults, ...(REG.config.presets[D$("r-f-preset").value] || {})};
+  const {spec_defaults: defaults, presets} = ENTRY_FORM.config;
+  const values = {...defaults, ...(presets[D$("r-f-preset").value] || {})};
+  if (values.mlflow_model_uri) D$("r-f-uri").value = values.mlflow_model_uri;
   D$("r-f-spec").innerHTML = SPEC_FIELDS.map(([k, type]) => {
     const v = values[k], id = `r-s-${k}`;
     const input = Array.isArray(type)
@@ -521,15 +539,11 @@ async function startEntry() {
   if (!uri) {D$("r-f-err").textContent = "mlflow_model_uri is required"; return;}
   D$("r-f-start").disabled = true; D$("r-f-err").textContent = "";
   try {
-    const res = await regApi("/api/reg/predict", {}, {
+    await ENTRY_FORM.start({
       alias: D$("r-f-alias").value, tag: D$("r-f-tag").value,
       spec: {mlflow_model_uri: uri, ...entrySpec()}
     });
     D$("r-dlg").close();
-    REG.wasRunning = true;
-    await loadSuite();
-    await watchRegJob();
-    showEntryLog(res.alias);
   } catch (err) {
     D$("r-f-err").textContent = err.message;
   } finally {D$("r-f-start").disabled = false;}
@@ -537,13 +551,22 @@ async function startEntry() {
 
 async function showEntryLog(alias) {
   if (!alias) return;
-  REG.logAlias = alias;
   const res = await regApi("/api/reg/entry_log", {alias});
   const m = res.manifest;
-  D$("r-log-title").textContent = `${alias} · ${m.status}`;
-  D$("r-log-meta").textContent = `${m.spec.mlflow_model_uri} · created ${m.created_at}` +
-    (m.finished_at ? ` · finished ${m.finished_at}` : "") + (m.error ? ` · ${m.error}` : "");
-  D$("r-log-text").textContent = res.log || "(no output yet)";
+  showLog(`${alias} · ${m.status}`, `${m.spec.mlflow_model_uri} · created ${m.created_at}` +
+    (m.finished_at ? ` · finished ${m.finished_at}` : "") + (m.error ? ` · ${m.error}` : ""), res.log, () => showEntryLog(alias));
+}
+
+// The log dialog, shared with the Samples page.
+function showLog(title, meta, text, refresh) {
+  D$("r-log-title").textContent = title;
+  D$("r-log-meta").textContent = meta;
+  D$("r-log-text").textContent = text || "(no output yet)";
+  D$("r-log-refresh").onclick = refresh;
   if (!D$("r-log").open) D$("r-log").showModal();
   D$("r-log-text").scrollTop = D$("r-log-text").scrollHeight;
 }
+
+// Bound once here: both pages use the form.
+D$("r-f-preset").onchange = fillEntryForm;
+D$("r-f-start").onclick = startEntry;

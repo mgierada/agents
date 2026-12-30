@@ -22,7 +22,7 @@ const COST_ASOF = (s) => `Snapshot from ${s.prices_as_of}, standard tier, prompt
   "Cache write is the 5-minute rate. ollama: free. Prices drift: check AWS / Anthropic pricing before relying on totals.";
 const PRICE_COLS = ["judge", "input", "output", "cache_read", "cache_write", "source"];
 const COST_COLS = ["ts", "status", "judge", "units", "units_done", "crops", "requests", "input_tokens", "cache_read", "cache_write", "output_tokens", "usd", "usd_per_request"];
-const KIND_LABEL = {gallery: "gallery cleanup", deteval: "detection eval", regression: "regression tests"};
+const KIND_LABEL = {gallery: "gallery cleanup", deteval: "detection eval", regression: "regression tests", sample: "samples"};
 const withUsd = (rows) => rows.map((r) => ({...r, usd: dUsd(r.usd), ...(r.usd_per_request !== undefined ? {usd_per_request: dUsd(r.usd_per_request, 5)} : {})}));
 
 // A regression suite's spend: its suite reviews and the judge / sweep of single images.
@@ -47,7 +47,7 @@ async function loadAllSpend() {
   detTable(D$("c-judges"), withUsd(label(s.by_judge)), tipped(["kind", "judge", "calls", "requests", "input_tokens", "cache_read", "cache_write", "output_tokens", "usd", "last"], COST_HELP));
   D$("c-runs-n").textContent = s.n_runs > s.runs.length ? `(top ${s.runs.length} of ${s.n_runs})` : "";
   const runHash = (r) => r.kind === "gallery" ? `?run=${encodeURIComponent(r.run)}#/gallery`
-    : r.kind === "deteval" ? `#/det/run/${encodeURIComponent(r.run)}` : `#/reg/${encodeURIComponent(r.run)}`;
+    : r.kind === "deteval" ? `#/det/run/${encodeURIComponent(r.run)}` : r.kind === "sample" ? `#/sample/${encodeURIComponent(r.run)}` : `#/reg/${encodeURIComponent(r.run)}`;
   const runs = s.runs.map((r) => ({...r, href: runHash(r)}));
   detTable(D$("c-runs"), withUsd(label(runs)), tipped(["kind", "run", "calls", "requests", "usd", "last"], COST_HELP), (r) => {location.href = r.href;});
   detTable(D$("c-recent"), withUsd(label(s.recent)), tipped(["ts", "kind", "run", ...COST_COLS.slice(1)], COST_HELP));

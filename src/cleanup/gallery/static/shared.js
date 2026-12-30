@@ -258,7 +258,7 @@ function detTable(el, rows, cols, onRow = null, reorder = null) {
   el.innerHTML = `<tr>${grip}${cols.map((c) => {
     const k = keyOf(c), on = sort?.key === k;
     const tip = c.tip ? ` data-help="${dEsc(c.tip)}"` : "";  // instant tooltip on hover (see help-tip)
-    return `<th data-k="${dEsc(k)}"${tip} class="sortable ${num(k) ? "num" : ""} ${on ? "sorted" : ""}">${dEsc(c.label || c)}` +
+    return `<th data-k="${dEsc(k)}"${tip} class="sortable ${num(k) ? "num" : ""} ${on ? "sorted" : ""}">${dEsc(c.label ?? c)}` +
       (on ? `<span class="arrow">${sort.asc ? "▲" : "▼"}</span>` : "") + "</th>";
   }).join("")}</tr>` +
     order.map((i) => `<tr data-i="${i}"${reorder ? ' draggable="true"' : ""}>${reorder ? `<td class="grip" title="Drag to reorder">⋮⋮</td>` : ""}${cols.map((c) => {

@@ -70,6 +70,19 @@ from cleanup.regress.metrics import suite_entry_thresholds
 from cleanup.regress.predict import stop
 from cleanup.regress.review import SuiteScope
 from cleanup.regress.suite import TruthImage, load_truth
+from cleanup.sample.api import SPEND_KIND as SAMPLE_SPEND_KIND
+from cleanup.sample.api import default_thresholds as sample_thresholds
+from cleanup.sample.api import (
+    delete_sample,
+    list_samples,
+    pull_log,
+    pull_params,
+    sample_config,
+    sample_spend_sources,
+    sample_view,
+)
+from cleanup.sample.config import SOURCE_ALIAS, SampleSettings
+from cleanup.sample.pull import new_pull, pull_sample
 
 log = structlog.get_logger()
 
@@ -78,6 +91,8 @@ SAFE_NAME = re.compile(r"^[A-Za-z0-9._%\-]+$")
 DET_FILE_DIRS: tuple[str, ...] = ("", "crops", "montages", "report")
 # Detection-eval run name of a regression suite's image: rg.<suite>.<stem>.
 REG_RUN_PREFIX = "rg."
+# Images of a production sample: `sm.<sample>.<stem>`.
+SAMPLE_RUN_PREFIX = "sm."
 DEFAULT_PAGE_SIZE = 60
 MAX_PAGE_SIZE = 500
 # judgements.jsonl field -> UI column.
@@ -459,18 +474,33 @@ class DetRegistry:
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     # Regression suites: their image runs are served as `rg.<suite>.<stem>`.
     regress: RegressSettings | None = None
+    # Production samples: their image runs are served as `sm.<sample>.<stem>`.
+    samples: SampleSettings | None = None
+
+    def suite_image(self, name: str | None) -> tuple[Suite, str] | None:
+        """(suite or sample, stem) of `rg.<suite>.<stem>` / `sm.<sample>.<stem>`; None for a
+        detection-eval run. ValueError for an unknown suite."""
+        for prefix, settings in (
+            (REG_RUN_PREFIX, self.regress),
+            (SAMPLE_RUN_PREFIX, self.samples),
+        ):
+            if settings is not None and (name or "").startswith(prefix):
+                suite_name, _, stem = (name or "").removeprefix(prefix).partition(".")
+                return settings.suite(suite_name), stem
+        return None
 
     def run(self, name: str | None) -> str:
         """A valid, existing run name; ValueError otherwise."""
         return self.resolve(name)[1]
 
     def resolve(self, name: str | None) -> tuple[DetEvalSettings, str]:
-        """(settings, run) of a deteval run or a suite image (`rg.<suite>.<stem>`)."""
+        """(settings, run) of a deteval run or an image of a suite or sample."""
         run: str = name or self.default or ""
         settings: DetEvalSettings = self.settings
-        if self.regress is not None and run.startswith(REG_RUN_PREFIX):
-            suite_name, _, run = run.removeprefix(REG_RUN_PREFIX).partition(".")
-            settings = self.regress.det_settings(self.regress.suite(suite_name), self.settings)
+        image: tuple[Suite, str] | None = self.suite_image(run)
+        if image is not None:
+            suite, run = image
+            settings = self.settings.model_copy(update={"runs_dir": suite.images_root})
         if not SAFE_NAME.match(run) or not settings.run_paths(run).run_json.exists():
             if settings is not self.settings:
                 raise ValueError(
@@ -482,7 +512,11 @@ class DetRegistry:
 
     def default_thresholds(self, name: str | None) -> dict[str, float]:
         """A suite image's per-model thresholds before you move a slider: each entry at its
-        model kind's view threshold (empty for a detection-eval run)."""
+        model kind's view threshold, a sample's at the confidence it was predicted with
+        (empty for a detection-eval run)."""
+        if self.samples is not None and (name or "").startswith(SAMPLE_RUN_PREFIX):
+            image: tuple[Suite, str] | None = self.suite_image(name)
+            return sample_thresholds(image[0]) if image else {}
         if self.regress is None or not (name or "").startswith(REG_RUN_PREFIX):
             return {}
         suite_name: str = (name or "").removeprefix(REG_RUN_PREFIX).partition(".")[0]
@@ -687,6 +721,74 @@ def start_reg_predict(reg: RegRegistry, suite: Suite, body: dict[str, Any]) -> d
     return start_job_on(job, f"predict {manifest.alias}", work) | {"alias": manifest.alias}
 
 
+@dataclass
+class SampleRegistry(RegRegistry):
+    """Production samples: suites of `samples`, with the jobs and routes of a regression suite."""
+
+    samples: SampleSettings = field(default_factory=SampleSettings)
+
+    def suite(self, name: str | None) -> Suite:
+        """The named sample; ValueError for a bad name."""
+        return self.samples.suite(name or "")
+
+
+def sample_get(reg: SampleRegistry, path: str, query: dict[str, str]) -> Any:
+    """Read-only API of the Samples page; KeyError for unknown paths."""
+    if path == "/api/sample/config":
+        return sample_config(reg.settings)
+    if path == "/api/sample/list":
+        return [
+            pull.model_dump(mode="json", exclude={"frames", "command"})
+            | {"n_images": len(pull.frames), "running": reg.job(reg.suite(pull.name)).running}
+            for pull in list_samples(reg.samples)
+        ]
+    suite: Suite = reg.suite(query.get("suite"))
+    if path == "/api/sample/view":
+        thresholds: dict[str, float] = query_thresholds(query)
+        view = sample_view(reg.det_settings(suite), suite, query.get("target") or None, thresholds)
+        return view.model_dump(mode="json")
+    if path == "/api/sample/pull_log":
+        return pull_log(suite, reg.settings.log_tail_lines)
+    if path in ("/api/sample/job", "/api/sample/entry_log"):
+        return reg_get(reg, path.replace("/api/sample/", "/api/reg/"), query)
+    raise KeyError(path)
+
+
+def sample_post(reg: SampleRegistry, path: str, query: dict[str, str], body: dict[str, Any]) -> Any:
+    """Write endpoints of the Samples page; KeyError for unknown paths."""
+    suite: Suite = reg.suite(query.get("suite"))
+    if path == "/api/sample/pull":
+        return start_pull(reg, suite, body)
+    if path == "/api/sample/delete":
+        if reg.job(suite).running:
+            raise ValueError("a job is running on this sample: wait for it or cancel it first")
+        return delete_sample(suite)
+    if path == "/api/sample/remove_entry" and body.get("alias") == SOURCE_ALIAS:
+        raise ValueError("the source is what models are compared with; delete the sample instead")
+    if path in ("/api/sample/predict", "/api/sample/cancel", "/api/sample/remove_entry"):
+        return reg_post(reg, path.replace("/api/sample/", "/api/reg/"), query, body)
+    raise KeyError(path)
+
+
+def start_pull(reg: SampleRegistry, suite: Suite, body: dict[str, Any]) -> dict[str, Any]:
+    """Validate the form, write the sample's manifest and start pulling it."""
+    job: Job = reg.job(suite)
+    if job.running:
+        raise ValueError(f"{job.kind} is already running for {suite.name}; wait for it")
+    manifest = new_pull(reg.settings, suite, pull_params(body))
+
+    def keep(process: subprocess.Popen[bytes]) -> None:
+        reg.processes[suite.name] = process
+
+    def work(progress: Progress) -> dict[str, Any]:
+        done = pull_sample(
+            reg.samples, reg.settings, reg.det_settings(suite), suite, manifest, progress, keep
+        )
+        return {"name": done.name, "images": len(done.frames)}
+
+    return start_job_on(job, "pull", work) | {"name": suite.name}
+
+
 def reg_file(reg: RegRegistry, path: str) -> tuple[bytes, str] | None:
     """`/reg/<suite>/thumb|image/<stem>[.jpg]` -> a suite frame or its thumbnail (made per
     request) with its content type; None if not a frame of the suite."""
@@ -767,6 +869,7 @@ def make_handler(
     det: DetRegistry | None = None,
     gallery_note: str = "",
     reg: RegRegistry | None = None,
+    samples: SampleRegistry | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     """Request handler; each request picks its run with `?run=` (default: the served run).
 
@@ -791,15 +894,19 @@ def make_handler(
                     return self.send_error(HTTPStatus.NOT_FOUND)
                 return self.send_bytes(*asset)
             if url.path == "/api/mode":
-                return self.send_json(ui_mode(registry, det, gallery_note, reg))
+                return self.send_json(ui_mode(registry, det, gallery_note, reg, samples))
             if url.path == "/api/cost":
-                return self.send_json(api_cost(registry, det, reg))
+                return self.send_json(api_cost(registry, det, reg, samples))
             if url.path.startswith(("/api/det/", "/det/")):
                 return self.det_get(url.path, query)
             if url.path.startswith("/api/reg/"):
                 if reg is None:
                     return self.send_error(HTTPStatus.NOT_FOUND)
                 return self.det_call(lambda: reg_get(reg, url.path, query))
+            if url.path.startswith("/api/sample/"):
+                if samples is None:
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+                return self.det_call(lambda: sample_get(samples, url.path, query))
             if url.path.startswith("/reg/"):
                 served: tuple[bytes, str] | None = reg_file(reg, url.path) if reg else None
                 if served is None:
@@ -854,6 +961,10 @@ def make_handler(
                 if reg is None:
                     return self.send_error(HTTPStatus.NOT_FOUND)
                 return self.det_call(lambda: reg_post(reg, path, query, body))
+            if path.startswith("/api/sample/"):
+                if samples is None:
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+                return self.det_call(lambda: sample_post(samples, path, query, body))
             if registry is None:
                 return self.send_error(HTTPStatus.NOT_FOUND)
             try:
@@ -1266,29 +1377,38 @@ DETEVAL_KIND = "deteval"
 
 
 def api_cost(
-    registry: RunRegistry | None, det: DetRegistry | None, reg: RegRegistry | None
+    registry: RunRegistry | None,
+    det: DetRegistry | None,
+    reg: RegRegistry | None,
+    samples: SampleRegistry | None = None,
 ) -> dict[str, Any]:
-    """Estimated judge spend of every served app (gallery, deteval, regression), split per app."""
+    """Estimated judge spend of every served app (gallery, deteval, regression, samples), split
+    per app."""
     served: list[tuple[str, object | None]] = [
         (GALLERY_KIND, registry),
         (DETEVAL_KIND, det),
         (SPEND_KIND, reg),
+        (SAMPLE_SPEND_KIND, samples),
     ]
     kinds: list[str] = [kind for kind, app in served if app is not None]
-    return overall_spend(spend_sources(registry, det, reg), kinds)
+    return overall_spend(spend_sources(registry, det, reg, samples), kinds)
 
 
 def spend_sources(
-    registry: RunRegistry | None, det: DetRegistry | None, reg: RegRegistry | None
+    registry: RunRegistry | None,
+    det: DetRegistry | None,
+    reg: RegRegistry | None,
+    samples: SampleRegistry | None = None,
 ) -> list[SpendSource]:
-    """Where the served apps log judge calls: the gallery's runs, every detection-eval run and
-    every regression suite. An app that is not served is left out."""
+    """Where the served apps log judge calls: the gallery's runs, every detection-eval run,
+    every regression suite and every sample. An app that is not served is left out."""
     gallery: list[Path] = sub_dirs(registry.settings.audit_root) if registry else []
     deteval: list[Path] = sub_dirs(det.settings.runs_dir) if det else []
     return [
         *(SpendSource(GALLERY_KIND, d.name, d) for d in gallery),
         *(SpendSource(DETEVAL_KIND, d.name, d) for d in deteval),
         *(reg_spend_sources(reg.settings) if reg else []),
+        *(sample_spend_sources(samples.samples) if samples else []),
     ]
 
 
@@ -1297,6 +1417,7 @@ def ui_mode(
     det: DetRegistry | None,
     note: str,
     reg: RegRegistry | None = None,
+    samples: SampleRegistry | None = None,
 ) -> dict[str, Any]:
     """What the landing page offers: each app's availability and a one-line summary."""
     gallery: dict[str, Any] = {"available": registry is not None, "note": note}
@@ -1317,6 +1438,11 @@ def ui_mode(
             "runs_dir": str(reg.settings.runs_dir) if reg else "",
             "highfive_dir": str(reg.settings.highfive_dir) if reg else "",
         },
+        "sample": {
+            "available": samples is not None,
+            "samples": len(list_samples(samples.samples)) if samples else 0,
+            "runs_dir": str(samples.samples.runs_dir) if samples else "",
+        },
     }
 
 
@@ -1326,6 +1452,7 @@ def serve_ui(
     deteval: DetEvalSettings,
     port: int,
     regress: RegressSettings | None = None,
+    sample: SampleSettings | None = None,
 ) -> None:
     """Serve the one UI (landing page, gallery cleanup, detection eval) until interrupted.
 
@@ -1339,10 +1466,15 @@ def serve_ui(
         note = f"{state.items.height:,} crops"
     except Exception as exc:  # noqa: BLE001 - any load failure only disables the gallery part
         registry, note = None, f"not available: {exc}"
-    det = DetRegistry(settings=deteval, regress=regress)
+    det = DetRegistry(settings=deteval, regress=regress, samples=sample)
     reg: RegRegistry | None = RegRegistry(settings=regress, det=deteval) if regress else None
+    samples: SampleRegistry | None = (
+        SampleRegistry(settings=regress, det=deteval, samples=sample)
+        if regress and sample
+        else None
+    )
     log.info("ui", url=f"http://127.0.0.1:{port}", gallery=note, det_runs=str(deteval.runs_dir))
-    listen(make_handler(registry, det, gallery_note=note, reg=reg), port)
+    listen(make_handler(registry, det, gallery_note=note, reg=reg, samples=samples), port)
 
 
 def listen(handler: type[BaseHTTPRequestHandler], port: int) -> None:

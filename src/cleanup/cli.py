@@ -55,13 +55,16 @@ def ui(
     regress_runs_dir: Annotated[
         Path | None, typer.Option(help="Regression suites [data/regress]")
     ] = None,
+    sample_runs_dir: Annotated[
+        Path | None, typer.Option(help="Production samples [data/samples]")
+    ] = None,
     highfive_dir: Annotated[
         Path | None,
         typer.Option(help="highfive-models checkout, runs predictions [../highfive-models]"),
     ] = None,
     port: Annotated[int, typer.Option(help="Local port")] = 8765,
 ) -> None:
-    """Browser UI on 127.0.0.1: pick gallery cleanup, detection eval or regression.
+    """Browser UI on 127.0.0.1: pick gallery cleanup, detection eval, regression or samples.
 
     The gallery part needs `--gallery-dir` with run `--run`; without it only detection eval
     is offered.
@@ -70,6 +73,7 @@ def ui(
     from cleanup.gallery.config import GallerySettings
     from cleanup.gallery.server import serve_ui
     from cleanup.regress.config import RegressSettings
+    from cleanup.sample.config import SampleSettings
 
     def given(**values: Any) -> dict[str, Any]:
         """Only the options set on the command line (env / .env fill the rest)."""
@@ -89,6 +93,7 @@ def ui(
         deteval=DetEvalSettings(**given(runs_dir=det_runs_dir)),
         port=port,
         regress=RegressSettings(**given(runs_dir=regress_runs_dir, highfive_dir=highfive_dir)),
+        sample=SampleSettings(**given(runs_dir=sample_runs_dir)),
     )
 
 

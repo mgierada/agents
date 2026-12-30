@@ -566,6 +566,32 @@ body:not(.app-reg) .r-only {
   display: none !important;
 }
 
+body:not(.app-sample) .s-only {
+  display: none !important;
+}
+
+/* Samples: cards are not links themselves, they hold two (image view, portal). */
+.s-open {
+  color: inherit;
+  text-decoration: none;
+}
+
+#s-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+
+#s-tiles .tile {
+  min-width: 0;
+}
+
+.s-diff {
+  display: flex;
+  flex-direction: column;
+  font: 12px ui-monospace, monospace;
+  overflow-wrap: anywhere;
+}
+
 /* Regression */
 .reg-run .tgt {
   font-size: 12px;

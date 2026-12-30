@@ -15,11 +15,14 @@
       <a href="#/gallery" id="app-gallery">Gallery cleanup</a>
       <a href="#/det" id="app-det">Detection eval</a>
       <a href="#/reg" id="app-reg">Regression</a>
+      <a href="#/sample" id="app-sample">Samples</a>
       <a href="#/cost" id="app-cost" title="Estimated VLM judge spend of every app">Cost</a>
     </nav>
     <label class="help r-only" title="Regression dataset of highfive-models">suite
       <select id="r-suite"></select></label>
     <span class="stats r-only" id="r-spend" title="Estimated judge spend of this suite's reviews"></span>
+    <label class="help s-only" title="Pulled samples, newest first (number of images)">sample
+      <select id="s-pick"></select></label>
     <label class="help g-only"
       title="Runs of this gallery (agent_audit/); each browser tab can show a different one">run
       <select id="run-picker">
@@ -79,9 +82,15 @@
             judged by a VLM.</p>
           <p id="home-reg-note"></p>
         </a>
+        <a href="#/sample" id="home-sample">
+          <h2>Samples</h2>
+          <p>Pull random production photos a submodel processed, run a new model on them and compare its boxes with
+            production's.</p>
+          <p id="home-sample-note"></p>
+        </a>
         <a href="#/cost" id="home-cost">
           <h2>Cost</h2>
-          <p>Estimated VLM judge spend of every app: gallery cleanup, detection eval and regression tests.</p>
+          <p>Estimated VLM judge spend of every app: gallery cleanup, detection eval, regression tests and samples.</p>
         </a>
       </div>
     </main>
@@ -470,6 +479,76 @@
     </main>
   </section>
 
+  <section id="tab-sample" class="hidden">
+    <div id="s-job" class="bar help hidden"><b id="s-job-kind"></b><progress id="s-job-bar" max="100"
+        value="0"></progress>
+      <span id="s-job-text"></span> <button class="plain hidden" id="s-cancel">Cancel</button>
+    </div>
+    <main>
+      <details class="stats-section" id="s-new">
+        <summary><b>Pull a new sample</b></summary>
+        <p class="help">Random photos a deployed submodel processed, from highfive's sample endpoint. Leave role, model id
+          and alias empty for a random live submodel. Wide date windows time out: keep to a day or two.</p>
+        <form id="s-form">
+          <div class="r-form">
+            <label>environment <select id="s-f-environment">
+                <option>prod</option>
+                <option>stage</option>
+                <option>dev</option>
+              </select></label>
+            <label>role <input id="s-f-role" placeholder="e.g. submodel2"></label>
+            <label>model id <input id="s-f-model_id" placeholder="32 hex characters"></label>
+            <label title="Use without role and model id">alias <input id="s-f-alias"></label>
+            <label>photos <input id="s-f-n_tasks" type="number" min="1" required></label>
+            <label title="Frames sampled before keeping only photos; most are video frames">frame pool <input
+                id="s-f-frame_pool_size" type="number" min="1" required></label>
+            <label>tasks from <input id="s-f-created_from" type="date"></label>
+            <label>tasks to <input id="s-f-created_to" type="date"></label>
+            <label title="Keep frames with at least one of these labels">labels <input id="s-f-detected_labels"
+                placeholder="comma separated"></label>
+            <label title="Which labels the filter matches">labels scope <select id="s-f-labels_scope">
+                <option>live</option>
+                <option>include_deleted</option>
+                <option>deleted_only</option>
+              </select></label>
+            <label>name <input id="s-f-name" pattern="[A-Za-z0-9_\-]+" placeholder="role_env_time"
+                title="Letters, digits, - and _"></label>
+          </div>
+          <p class="err" id="s-f-err"></p>
+          <p><button class="act" id="s-pull">Pull sample</button></p>
+        </form>
+      </details>
+      <div id="s-body" class="hidden">
+        <div class="stats-section">
+          <p class="help" id="s-info"></p>
+          <p class="err" id="s-error"></p>
+          <p><button class="plain" id="s-log">Pull log</button> <button class="plain" id="s-delete">Delete sample</button>
+          </p>
+        </div>
+        <div id="s-results" class="hidden">
+          <div class="stats-section">
+            <h3>Models vs source <button class="act" id="s-predict">Run predictions…</button></h3>
+            <p class="help">Source: the boxes of the sampled submodel that production still shows. This measures agreement
+              with it, not which side is right.</p>
+            <table id="s-models"></table>
+          </div>
+          <div class="stats-section">
+            <h3>Images <span class="help" id="s-count"></span></h3>
+            <div class="stats-controls">
+              <label>compare source with <select id="s-target"></select></label>
+              <span class="thr-group" id="s-thrs"></span>
+              <label>search <input id="s-q" type="search" placeholder="task id or label" size="24"></label>
+            </div>
+            <div class="tiles" id="s-tiles"></div>
+            <div class="det-filter" id="s-filter"></div>
+            <div class="det-runs" id="s-grid"></div>
+            <p><button class="plain hidden" id="s-more">Show more</button></p>
+          </div>
+        </div>
+      </div>
+    </main>
+  </section>
+
   <section id="tab-reg-cost" class="hidden">
     <main>
       <div class="stats-section">
@@ -549,9 +628,9 @@
   </dialog>
 
   <dialog id="r-dlg">
-    <h3 style="margin-top:0">New regression entry <span class="help" id="r-f-suite"></span></h3>
+    <h3 style="margin-top:0"><span id="r-f-title"></span></h3>
     <p class="help">Runs highfive-models' predictions script (<code>predictions_analysis/main.py</code>) over every
-      frame of the suite's image dir (in the highfive checkout,
+      image of the suite or sample (in the highfive checkout,
       with its own uv env and credentials: MLflow token, EMBEDDINGS_DB_URL for <code>use_db</code>), then adds the boxes
       to the image runs.
       A preset fills the form; anything you change wins.</p>
@@ -590,6 +669,7 @@
   <script src="/static/cost.js"></script>
   <script src="/static/gallery.js"></script>
   <script src="/static/regress.js"></script>
+  <script src="/static/sample.js"></script>
   <script src="/static/app.js"></script>
 </body>
 
