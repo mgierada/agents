@@ -12,6 +12,7 @@ import subprocess
 import urllib.request
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -95,7 +96,8 @@ class ApiSample(BaseModel):
     role: str
     model_id: str
     alias: str
-    total: int
+    total: int = Field(description="Frames the model processed in the window.")
+    deployed_at: datetime | None = None
     frames: list[ApiFrame]
 
 
@@ -206,9 +208,8 @@ def pull_sample(
         progress("sampling frames from the API", 0.0)
         run_command(regress, suite, manifest.command, on_start)
         sample = ApiSample.model_validate_json((suite.root / "sample.json").read_text())
+        check_response(manifest.params, sample)
         unique: dict[str, ApiFrame] = {frame.stem: frame for frame in sample.frames}
-        if not unique:
-            raise RuntimeError("no photos in the sampled frames: change the window or filters")
         images: dict[str, Path] = download_frames(settings, suite, unique, progress)
         frames: list[ApiFrame] = [frame for stem, frame in unique.items() if stem in images]
         write_index(suite, frames)
@@ -236,6 +237,29 @@ def pull_sample(
             }
         ),
     )
+
+
+def check_response(params: PullParams, sample: ApiSample) -> None:
+    """RuntimeError when the API sampled another model than asked for, or no photo at all."""
+    if params.model_id and sample.model_id != params.model_id:
+        raise RuntimeError(f"asked for model {params.model_id}, the API sampled {sample.model_id}")
+    if sample.frames:
+        return
+    if sample.total:
+        raise RuntimeError(
+            f"no matching photo in the frames sampled from the {sample.total} model"
+            f" {sample.model_id} processed: raise the frame pool, or change the dates or labels"
+        )
+    deployed: str = f" (deployed {sample.deployed_at:%Y-%m-%d})" if sample.deployed_at else ""
+    window: str = (
+        f" from {params.created_from} to {params.created_to or 'now'}"
+        if params.created_from
+        else ""
+    )
+    advice: str = "pick dates when it was live"
+    if params.model_id:
+        advice += ", or clear the model id to sample the one serving the role now"
+    raise RuntimeError(f"model {sample.model_id}{deployed} processed no frames{window}: {advice}")
 
 
 def run_command(
@@ -342,6 +366,16 @@ def sampled_frame(frame: ApiFrame, model_id: str) -> SampledFrame:
     )
 
 
+def pixel_box(box: ApiBox, width: int, height: int) -> tuple[float, float, float, float] | None:
+    """The box in pixels, clipped to the image; None when it lies entirely outside."""
+    x1, y1, x2, y2 = clip_box(
+        (box.x_min * width, box.y_min * height, box.x_max * width, box.y_max * height),
+        width,
+        height,
+    )
+    return (x1, y1, x2, y2) if x1 < x2 and y1 < y2 else None
+
+
 def source_frame(frame: ApiFrame, model_id: str, image: Path) -> Frame:
     """The submodel's boxes that are not deleted, in pixels of the downloaded image."""
     width, height = open_image(image).size
@@ -349,18 +383,13 @@ def source_frame(frame: ApiFrame, model_id: str, image: Path) -> Frame:
     for found in frame.detections:
         if found.is_deleted or not is_source_box(found, model_id):
             continue
-        box: ApiBox = found.bbox_scale
-        x1, y1, x2, y2 = clip_box(
-            (box.x_min * width, box.y_min * height, box.x_max * width, box.y_max * height),
-            width,
-            height,
-        )
-        if x1 >= x2 or y1 >= y2:  # entirely outside the image
+        coords = pixel_box(found.bbox_scale, width, height)
+        if coords is None:
             continue
         detections.append(
             Detection(
                 model_id=model_id,
-                bbox=BBox(coords=(x1, y1, x2, y2)),
+                bbox=BBox(coords=coords),
                 # No score: the API still shows the box, so no threshold should hide it.
                 score=1.0 if found.confidence is None else found.confidence,
                 label=found.label or "",

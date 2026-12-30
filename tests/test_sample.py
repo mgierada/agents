@@ -11,13 +11,14 @@ import pytest
 from PIL import Image
 
 import cleanup.sample.pull as pull
+from cleanup.deteval.build import Box
 from cleanup.deteval.config import DetEvalSettings
 from cleanup.gallery.server import DetRegistry, SampleRegistry, det_get, sample_get, sample_post
 from cleanup.regress.config import ModelSpec, RegressSettings, Suite
 from cleanup.regress.ingest import ingest_entry
 from cleanup.regress.predict import HIGHFIVE_SCRIPT, new_entry
 from cleanup.sample.api import pull_params
-from cleanup.sample.compare import compare_image, summarise
+from cleanup.sample.compare import LabelledBox, compare_image, summarise
 from cleanup.sample.config import SOURCE_ALIAS, PullParams, SampleSettings
 
 WIDTH, HEIGHT = 200, 100
@@ -245,13 +246,18 @@ def test_bad_names_never_reach_the_disk(reg: SampleRegistry) -> None:
 
 
 def test_compare_image_outcomes_and_totals() -> None:
+    def side(**labels: str) -> dict[str, LabelledBox]:
+        return {o: LabelledBox(label, 0.9, Box(0, 0, 10, 10)) for o, label in labels.items()}
+
     image = compare_image(
-        {"o1": "am_pm", "o2": "nike", "o3": "hp"},
-        {"o1": "AM PM___v2", "o2": "puma", "o4": "shell"},
+        side(o1="am_pm", o2="nike", o3="hp"),
+        side(o1="AM PM___v2", o2="puma", o4="shell"),
+        deleted=[],
+        min_iou=0.5,
     )
     assert image.same == 1 and image.source_only == ["hp"] and image.target_only == ["shell"]
     assert [(c.source, c.target) for c in image.changed] == [("nike", "puma")]
-    total = summarise("m", [image, compare_image({}, {})])
+    total = summarise("m", [image, compare_image({}, {}, [], 0.5)])
     assert (total.n_images_same, total.image_agreement, total.object_agreement) == (1, 0.5, 0.25)
     assert summarise("m", []).image_agreement is None
 
@@ -296,3 +302,70 @@ def test_the_source_stays_and_models_and_samples_can_be_deleted(reg: SampleRegis
     assert [e["alias"] for e in view(reg)["entries"]] == [SOURCE_ALIAS]
     sample_post(reg, "/api/sample/delete", {"suite": "s1"}, {})
     assert not suite.root.exists() and sample_get(reg, "/api/sample/list", {}) == []
+
+
+def test_boxes_production_deleted_are_counted_apart(reg: SampleRegistry) -> None:
+    suite = pulled(reg)
+    found = [
+        (10, 10, 50, 40, 0.9, "am_pm"),
+        (60, 10, 90, 40, 0.9, "nike"),
+        (101, 10, 140, 40, 0.8, "gone"),  # the source's deleted box, found again
+    ]
+    add_model(reg, suite, {STEMS[0]: found})
+    first = view(reg)["images"][0]["agreement"]
+    assert (first["same"], first["deleted"], first["target_only"]) == (2, ["gone"], [])
+    total = view(reg)["agreements"][0]
+    assert (total["deleted"], total["target_only"], total["n_images_same"]) == (1, 0, 1)
+    assert total["object_agreement"] == 0.5  # 2 same, 2 source only on the other images
+
+
+def test_another_brand_where_a_box_was_deleted_is_a_new_detection(reg: SampleRegistry) -> None:
+    suite = pulled(reg)
+    add_model(reg, suite, {STEMS[0]: [(100, 10, 140, 40, 0.8, "puma")]})
+    first = view(reg)["images"][0]["agreement"]
+    assert (first["deleted"], first["target_only"]) == ([], ["puma"])
+
+
+def test_image_view_holds_only_the_two_sides(reg: SampleRegistry) -> None:
+    suite = pulled(reg)
+    found = [(10, 10, 50, 40, 0.8, "am_pm"), (150, 50, 190, 90, 0.6, "hp")]
+    add_model(reg, suite, {STEMS[0]: found})
+    query: dict[str, str] = {"suite": "s1", "stem": STEMS[0]}
+    image = sample_get(reg, "/api/sample/image", query)
+    assert (image["source_model_id"], image["target_model_id"]) == (SOURCE_MODEL, NEW_MODEL)
+    assert [(b["side"], b["label"]) for b in image["boxes"]] == [
+        ("source", "am_pm"),
+        ("source", "nike"),
+        ("target", "am_pm"),
+        ("target", "hp"),
+        ("deleted", "gone"),
+    ]
+    assert [(o["outcome"], o["source_label"], o["target_label"]) for o in image["objects"]] == [
+        ("same", "am_pm", "am_pm"),
+        ("source_only", "nike", None),
+        ("target_only", None, "hp"),
+    ]
+    stricter = sample_get(reg, "/api/sample/image", query | {"thresholds": "new:0.7"})
+    assert [o["outcome"] for o in stricter["objects"]] == ["same", "source_only"]
+    with pytest.raises(ValueError, match="no image"):
+        sample_get(reg, "/api/sample/image", {"suite": "s1", "stem": "../x"})
+
+
+def api_response(**changes: Any) -> pull.ApiSample:
+    """The parsed API response with some fields changed."""
+    return pull.ApiSample.model_validate(api_sample() | changes)
+
+
+def test_an_empty_or_wrong_response_says_why() -> None:
+    params = pull_params(
+        {"model_id": SOURCE_MODEL, "created_from": "2026-12-27", "created_to": "2026-12-28"}
+    )
+    nothing = api_response(frames=[], total=0, deployed_at="2026-10-26T16:03:19Z")
+    with pytest.raises(RuntimeError, match="deployed 2026-10-26.*no frames from 2026-12-27") as exc:
+        pull.check_response(params, nothing)
+    assert "clear the model id" in str(exc.value)
+    with pytest.raises(RuntimeError, match="raise the frame pool"):
+        pull.check_response(params, api_response(frames=[]))
+    with pytest.raises(RuntimeError, match="asked for model"):
+        pull.check_response(params, api_response(model_id="e" * 32))
+    pull.check_response(params, api_response())

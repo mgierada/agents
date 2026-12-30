@@ -1,7 +1,7 @@
 // ---- Samples (cleanup sample): random production photos, their boxes vs a new model's -----
 // A sample is pulled once by highfive's sample CLI and kept. Its production boxes are the entry
-// "source"; every model run over it is compared with that. An image opens in the
-// detection-eval view as run sm.<sample>.<stem>.
+// "source"; every model run over it is compared with that. An image opens in its own view
+// (sample_image.js); its files are served as detection-eval run sm.<sample>.<stem>.
 const SM = {
   name: null, config: null, list: [], view: null, target: null, filter: null, order: [], shown: 0,
   thr: {}, timer: null, poll: null, ready: null, wasRunning: false, seq: 0
@@ -27,6 +27,7 @@ const SM_HELP = {
   same: "Objects both sides boxed (boxes overlapping enough, IoU) under the same label.",
   label_differs: "Objects both sides boxed under different labels.",
   source_only: "Objects only the source boxed.",
+  deleted: "Objects only this model boxed where production deleted a source box of the same brand. Not a difference: left out of every other column.",
   target_only: "Objects only this model boxed. A low threshold raises it: production already cut the source's boxes at its own.",
 };
 
@@ -128,7 +129,7 @@ function renderSample() {
     "kind", "conf",
     {key: "uri", label: "mlflow uri", html: (r) => `<span class="det-mid" style="max-width:320px;display:inline-block" title="${dEsc(r.uri)}">${dEsc(r.uri)}</span>`},
     pct("image_agreement", "images same"), pct("object_agreement", "objects same"),
-    count("same", "same"), count("label_differs", "label differs"), count("source_only", "source only"), count("target_only", "model only"),
+    count("same", "same"), count("label_differs", "label differs"), count("source_only", "source only"), count("target_only", "model only"), count("deleted", "deleted in prod"),
     {key: "remove", label: "", html: (r) => `<button class="plain" data-log="${dEsc(r.target)}" title="Prediction log">log</button> <button class="plain" data-remove="${dEsc(r.target)}" title="Delete this model's results">🗑</button>`},
   ], SM_HELP), (row) => {
     if (row.status !== "done") {showSampleLog(row.target); return;}
@@ -147,7 +148,8 @@ function renderSample() {
     tile("images same", `${a.n_images_same}/${a.n_images}`, dPct(a.image_agreement)) +
     tile("images that differ", a.n_images - a.n_images_same, dPct(1 - a.image_agreement)) +
     tile("objects same", a.same, share(a.same)) + tile("label differs", a.label_differs, share(a.label_differs)) +
-    tile("source only", a.source_only, share(a.source_only)) + tile("model only", a.target_only, share(a.target_only));
+    tile("source only", a.source_only, share(a.source_only)) + tile("model only", a.target_only, share(a.target_only)) +
+    tile("deleted in production", a.deleted, "found again, not a difference");
   if (!a) SM.filter = null;
   renderSampleImages(true);
 }
@@ -161,7 +163,7 @@ function renderSampleImages(reset) {
   const test = SM_FILTERS.find(([key]) => key === SM.filter)?.[3], q = D$("s-q").value.trim().toLowerCase();
   const rows = v.images.filter((im) => (!test || test(im.agreement)) &&
     (!q || [im.task_id, im.stem, ...im.source_labels, ...im.target_labels].some((x) => x.toLowerCase().includes(q))));
-  SM.order = rows.map((im) => smRun(im.stem));
+  SM.order = rows.map((im) => im.stem);
   SM.shown = Math.min(rows.length, (reset ? 0 : SM.shown) + SM_PAGE);
   D$("s-count").textContent = `${rows.length} of ${v.images.length} · labels at score ≥ ${thrText(v.thresholds)}`;
   D$("s-grid").innerHTML = rows.slice(0, SM.shown).map((im) => sampleCard(im, v)).join("") || `<p class="help">No image matches the filters.</p>`;
@@ -174,13 +176,14 @@ function sampleCard(im, v) {
   const line = (name, labels) => `<span class="det-mid" title="${dEsc(name)}">${dEsc(name)}</span><span class="lbls" title="${dEsc(labels.join(", "))}">${dEsc(labels.join(", ")) || "–"}</span>`;
   const differences = !a ? [] : [
     ...a.changed.map((c) => `≠ ${c.source} → ${c.target}`), ...a.source_only.map((l) => `− ${l}`), ...a.target_only.map((l) => `+ ${l}`)];
+  const again = a?.deleted.length ? `, ${a.deleted.length} found again by the model: ${a.deleted.join(", ")}` : "";
   const status = !a ? "" : smDiffers(a) ? `<span class="rs rs-regressed">${differences.length} differ</span>` : `<span class="rs rs-improved">same</span>`;
   const badge = (n, text, hint) => n ? `<span class="det-badge partial" title="${dEsc(hint)}">${n} ${text}</span>` : "";
-  return `<div class="det-run reg-run"><a class="s-open" href="#/det/run/${run}?t=${encodeURIComponent(thrParam(v.thresholds))}" title="Open ${dEsc(im.task_id)}: boxes of every model">` +
+  return `<div class="det-run reg-run"><a class="s-open" href="${siHash(im.stem)}" title="Compare the boxes on ${dEsc(im.task_id)}">` +
     `<div class="thumb"><img loading="lazy" src="/det/${run}/thumb.jpg" alt="${dEsc(im.task_id)}"></div></a>` +
     `<div class="name"><a href="${dEsc(im.portal_url)}" target="_blank" rel="noopener" title="Open the task in the portal">${dEsc(im.task_id)}</a></div>` +
     `<div class="meta">${status}${badge(im.n_edited, "edited", "source boxes a moderator edited: they show the edited state")}` +
-    `${badge(im.n_deleted, "deleted", "source boxes deleted since: left out, so the model finding them again counts as model only")}</div>` +
+    `${badge(im.n_deleted, "deleted", `source boxes production deleted: left out of the comparison${again}`)}</div>` +
     `<div class="elab">${line(SM_SOURCE, im.source_labels)}${v.target ? line(v.target, im.target_labels) : ""}</div>` +
     (differences.length ? `<div class="s-diff" title="≠ label differs · − source only · + model only">${differences.map((d) => `<span>${dEsc(d)}</span>`).join("")}</div>` : "") + "</div>";
 }
@@ -208,6 +211,7 @@ async function watchSampleJob() {
   } else if (SM.wasRunning) {
     SM.wasRunning = false;
     await openSample(SM.name);
+    if (currentTab() === "sample-image") await loadSampleImage();
   }
 }
 

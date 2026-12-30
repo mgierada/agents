@@ -365,12 +365,11 @@ function openRegSel() {
   card.click();
 }
 
-// Image view of a suite or sample image: previous / next image of its grid's order.
+// Image view of a suite image: previous / next image of the regression grid's order.
 function stepSuiteImage(step) {
-  const sample = DET.run.startsWith("sm.");
-  const order = sample ? SM.order : REG.order || [], i = order.indexOf(DET.run);
+  const order = REG.order || [], i = order.indexOf(DET.run);
   if (i < 0 || !order[i + step]) return;
-  if (!sample) REG.lastStem = order[i + step].split(".").slice(2).join(".");
+  REG.lastStem = order[i + step].split(".").slice(2).join(".");
   location.hash = `#/det/run/${encodeURIComponent(order[i + step])}`;
 }
 
@@ -383,7 +382,7 @@ document.addEventListener("keydown", (e) => {
     const step = {ArrowRight: 1, l: 1, ArrowLeft: -1, h: -1, ArrowDown: cols, j: cols, ArrowUp: -cols, k: -cols}[k];
     if (step) {e.preventDefault(); moveRegSel(step);}
     else if (k === "Enter" && REG.sel >= 0) {e.preventDefault(); openRegSel();}
-  } else if (currentTab() === "det" && /^(rg|sm)\./.test(DET.run || "")) {
+  } else if (currentTab() === "det" && DET.run?.startsWith("rg.")) {
     const step = {ArrowRight: 1, l: 1, ArrowLeft: -1, h: -1}[k];
     if (step) {e.preventDefault(); stepSuiteImage(step);}
   }

@@ -7,7 +7,7 @@ const TAB_HASH = {
 };
 const TAB_APP = {
   home: "home", crops: "gallery", brands: "gallery", log: "gallery", cost: "gallery", "det-runs": "det", det: "det", "det-cost": "det",
-  reg: "reg", "reg-cost": "reg", sample: "sample", "all-cost": "cost"
+  reg: "reg", "reg-cost": "reg", sample: "sample", "sample-image": "sample", "all-cost": "cost"
 };
 // A run detail and a suite carry their thresholds (?t=) when any differs from the default.
 const tQuery = (o) => Object.keys(o).length ? `?t=${thrParam(o)}` : "";
@@ -15,6 +15,7 @@ const detThrSet = () => Object.fromEntries(Object.entries(runThresholds()).filte
 const tabHash = (name) => name === "det" ? `#/det/run/${encodeURIComponent(DET.run || "")}${tQuery(detThrSet())}`
   : name === "reg" ? `#/reg/${encodeURIComponent(REG.suite || "")}${tQuery(REG.thr)}`
     : name === "reg-cost" ? `#/reg/${encodeURIComponent(REG.suite || "")}/cost`
+      : name === "sample-image" ? siHash(SI.stem)
       : name === "sample" ? `#/sample${SM.name ? `/${encodeURIComponent(SM.name)}` : ""}` : TAB_HASH[name];
 let CURRENT_TAB = "home";
 const currentTab = () => CURRENT_TAB;
@@ -60,7 +61,7 @@ async function showTab(name) {
 }
 
 // ---- start page and routing --------------------------------------------------------
-// #/sample[/<sample>] ·
+// #/sample[/<sample>[/<image>]] ·
 // #/ start page · #/gallery[/brands|log|cost] · #/det (runs) · #/det/run/<run> · #/det/cost
 let MODE = null, galleryReady = null;
 
@@ -107,9 +108,12 @@ async function routeTo() {
     } else if (app === "sample" && MODE.sample?.available) {
       await initSample();
       if (outdated()) return;
-      await openSample(rest[0]);
+      // Stepping through images keeps the sample (and its filtered order) as loaded.
+      if (!rest[1] || rest[0] !== SM.name || !SM.view) await openSample(rest[0]);
       if (outdated()) return;
-      showTab("sample");
+      if (rest[1] && rest[0] === SM.name) await openSampleImage(rest[1]);
+      if (outdated()) return;
+      showTab(rest[1] && rest[0] === SM.name ? "sample-image" : "sample");
     } else if (app === "cost") {
       showTab("all-cost");
     } else if (app === "det") {

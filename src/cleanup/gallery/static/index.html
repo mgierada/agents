@@ -549,6 +549,42 @@
     </main>
   </section>
 
+  <section id="tab-sample-image" class="hidden">
+    <div class="bar det-bar">
+      <div class="grp">
+        <span class="grp-h">View</span>
+        <div class="ctrls">
+          <a href="#/sample" id="si-back">← samples</a>
+          <span class="det-nav help" id="si-nav"></span>
+          <a id="si-task" target="_blank" rel="noopener" title="Open the task in the portal"></a>
+          <label>compare source with <select id="si-target"></select></label>
+          <span class="thr-group" id="si-thrs"></span>
+          <label><input type="checkbox" id="si-tags" checked> box labels</label>
+        </div>
+      </div>
+    </div>
+    <main>
+      <div class="s-legend">
+        <label title="Boxes the sampled submodel produced in production"><input type="checkbox" id="si-show-source" checked>
+          <i class="s-line" style="border-top:3px solid var(--s-source)"></i><span id="si-source-label"></span></label>
+        <label><input type="checkbox" id="si-show-target" checked>
+          <i class="s-line" style="border-top:3px dashed var(--s-target)"></i><span id="si-target-label"></span></label>
+        <label id="si-deleted-legend" title="Source boxes production deleted later"><input type="checkbox"
+            id="si-show-deleted"> <i class="s-line" style="border-top:3px dotted var(--s-deleted)"></i><span
+            id="si-deleted-label"></span></label>
+      </div>
+      <div class="s-image-layout">
+        <div class="det-stage" id="si-stage"><img id="si-img" alt="sample image"><svg id="si-svg"></svg></div>
+        <div>
+          <h3 style="margin-top:0">Objects</h3>
+          <p id="si-summary"></p>
+          <p class="help">Overlapping boxes are one object. Click a row or a box to single it out, again to clear.</p>
+          <table id="si-objects"></table>
+        </div>
+      </div>
+    </main>
+  </section>
+
   <section id="tab-reg-cost" class="hidden">
     <main>
       <div class="stats-section">
@@ -670,6 +706,7 @@
   <script src="/static/gallery.js"></script>
   <script src="/static/regress.js"></script>
   <script src="/static/sample.js"></script>
+  <script src="/static/sample_image.js"></script>
   <script src="/static/app.js"></script>
 </body>
 

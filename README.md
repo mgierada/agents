@@ -430,7 +430,9 @@ them and compare its boxes with production's.
   submodels, OCR and boxes drawn by hand are left out. Edited boxes show their edited state.
 - **Run predictions**: the regression page's form and presets; several models per sample.
 - **Comparison**: boxes overlapping by `CLEANUP_DETEVAL_GROUP_IOU` are one object: same, label
-  differs, source only or model only. An image is the same when no object differs. This is
+  differs, source only or model only. An image is the same when no object differs. A model box
+  where production deleted a source box of the same brand is counted apart, as no difference.
+  Clicking an image shows the source's and one model's boxes, one colour each. This is
   agreement with production, not accuracy. Generic `logo` boxes are ignored, so a brand-agnostic
   detector needs `identify_logos`.
 

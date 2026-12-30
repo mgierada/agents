@@ -570,6 +570,66 @@ body:not(.app-sample) .s-only {
   display: none !important;
 }
 
+/* Samples, image view: one colour per side, the same in both themes since they sit on photos. */
+:root {
+  --s-source: #35a7ff;
+  --s-target: #ff9a2e;
+  --s-deleted: #c9c9c4;
+}
+
+.s-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin-bottom: 10px;
+}
+
+.s-legend label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.s-legend label.hidden {
+  display: none;
+}
+
+.s-line {
+  width: 26px;
+}
+
+.s-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.s-crop {
+  display: block;
+  max-width: 72px;
+  max-height: 48px;
+}
+
+.s-image-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 16px;
+  align-items: start;
+}
+
+#si-objects tr.sel td,
+#si-objects tr[data-i]:hover td {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  cursor: pointer;
+}
+
+@media (max-width: 1000px) {
+  .s-image-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Samples: cards are not links themselves, they hold two (image view, portal). */
 .s-open {
   color: inherit;
@@ -578,7 +638,7 @@ body:not(.app-sample) .s-only {
 
 #s-tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
 }
 
 #s-tiles .tile {

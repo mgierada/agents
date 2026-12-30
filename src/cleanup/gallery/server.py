@@ -78,6 +78,7 @@ from cleanup.sample.api import (
     pull_log,
     pull_params,
     sample_config,
+    sample_image_view,
     sample_spend_sources,
     sample_view,
 )
@@ -747,6 +748,15 @@ def sample_get(reg: SampleRegistry, path: str, query: dict[str, str]) -> Any:
         thresholds: dict[str, float] = query_thresholds(query)
         view = sample_view(reg.det_settings(suite), suite, query.get("target") or None, thresholds)
         return view.model_dump(mode="json")
+    if path == "/api/sample/image":
+        image = sample_image_view(
+            reg.det_settings(suite),
+            suite,
+            stem=query.get("stem") or "",
+            target=query.get("target") or None,
+            thresholds=query_thresholds(query),
+        )
+        return image.model_dump(mode="json")
     if path == "/api/sample/pull_log":
         return pull_log(suite, reg.settings.log_tail_lines)
     if path in ("/api/sample/job", "/api/sample/entry_log"):

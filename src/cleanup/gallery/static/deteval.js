@@ -102,14 +102,14 @@ async function openDetRun(run) {
   else {renderModelSliders(); await loadDetView(true);}
 }
 
-// An image of a suite (rg.<suite>.<stem>) or sample (sm.<sample>.<stem>) links back to it, with
-// prev / next over the images its grid showed last.
+// A suite image (rg.<suite>.<stem>) links back to its suite, with prev / next over the
+// images the regression grid showed last.
 function regBackLink(run) {
-  const sample = run.startsWith("sm."), suite = sample || run.startsWith("rg.") ? run.split(".")[1] : null;
+  const suite = run.startsWith("rg.") ? run.split(".")[1] : null;
   const kinds = typeof REG !== "undefined" && Object.keys(REG.thr).length ? `?t=${thrParam(REG.thr)}` : "";
-  D$("d-back").href = sample ? `#/sample/${encodeURIComponent(suite)}` : suite ? `#/reg/${encodeURIComponent(suite)}${kinds}` : "#/det";
+  D$("d-back").href = suite ? `#/reg/${encodeURIComponent(suite)}${kinds}` : "#/det";
   D$("d-back").textContent = suite ? `← ${suite}` : "← runs";
-  const order = (sample ? SM.order : typeof REG !== "undefined" && REG.order) || [], i = order.indexOf(run);
+  const order = (typeof REG !== "undefined" && REG.order) || [], i = order.indexOf(run);
   D$("d-nav").innerHTML = suite && i >= 0
     ? `${i + 1}/${order.length}` +
     (i > 0 ? `<a href="#/det/run/${encodeURIComponent(order[i - 1])}">‹ prev</a>` : "") +
