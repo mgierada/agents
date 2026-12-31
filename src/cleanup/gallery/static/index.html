@@ -488,7 +488,9 @@
       <details class="stats-section" id="s-new">
         <summary><b>Pull a new sample</b></summary>
         <p class="help">Random photos a deployed submodel processed, from highfive's sample endpoint. Leave role, model id
-          and alias empty for a random live submodel. Wide date windows time out: keep to a day or two.</p>
+          and alias empty for a random live submodel. Up to 20 random 1h windows between the two dates are sampled until
+          there are enough photos, so the range can be wide. Without dates it is one request, which times out for a busy
+          submodel.</p>
         <form id="s-form">
           <div class="r-form">
             <label>environment <select id="s-f-environment">
@@ -500,10 +502,10 @@
             <label>model id <input id="s-f-model_id" placeholder="32 hex characters"></label>
             <label title="Use without role and model id">alias <input id="s-f-alias"></label>
             <label>photos <input id="s-f-n_tasks" type="number" min="1" required></label>
-            <label title="Frames sampled before keeping only photos; most are video frames">frame pool <input
+            <label title="Frames sampled per 1h window before keeping only photos; most are video frames">frames per window <input
                 id="s-f-frame_pool_size" type="number" min="1" required></label>
-            <label>tasks from <input id="s-f-created_from" type="date"></label>
-            <label>tasks to <input id="s-f-created_to" type="date"></label>
+            <label title="First day the tasks were created, UTC">start <input id="s-f-created_from" type="date"></label>
+            <label title="Last day, UTC, inclusive">end <input id="s-f-created_to" type="date"></label>
             <label title="Keep frames with at least one of these labels">labels <input id="s-f-detected_labels"
                 placeholder="comma separated"></label>
             <label title="Which labels the filter matches">labels scope <select id="s-f-labels_scope">

@@ -37,15 +37,11 @@ const SM_HELP = {
 function initSample() {
   SM.ready ||= (async () => {
     SM.config = await smApi("config", {suite: null});
-    const d = SM.config.defaults, day = (offset) => {
-      const t = new Date(); t.setDate(t.getDate() + offset);
-      return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
-    };
+    const d = SM.config.defaults, day = (offset) => new Date(Date.now() + offset * 864e5).toISOString().slice(0, 10);  // UTC
     D$("s-f-environment").value = d.environment; D$("s-f-n_tasks").value = d.n_tasks;
     D$("s-f-frame_pool_size").value = d.frame_pool_size; D$("s-f-frame_pool_size").max = SM.config.max_frame_pool;
     D$("s-f-labels_scope").value = d.labels_scope;
-    // One day: the API times out on wide windows.
-    D$("s-f-created_from").value = day(-1); D$("s-f-created_to").value = day(0);
+    D$("s-f-created_from").value = day(-6); D$("s-f-created_to").value = day(0);
     D$("s-pick").onchange = () => {location.hash = `#/sample/${encodeURIComponent(D$("s-pick").value)}`;};
     D$("s-form").onsubmit = (e) => {e.preventDefault(); pullSample();};
     D$("s-delete").onclick = deleteSample;
@@ -110,7 +106,7 @@ function renderSample() {
   const window_ = q.created_from ? ` · tasks ${q.created_from} → ${q.created_to || "now"}` : "";
   const labels = q.detected_labels.length ? ` · labels ${q.detected_labels.join(", ")}` : "";
   const missing = p.status === "done" && p.frames.length < q.n_tasks
-    ? ` Fewer than the ${q.n_tasks} asked for${p.n_failed_downloads ? ` (${p.n_failed_downloads} could not be downloaded)` : ""}: photos are a small share of the frames sampled, so raise the frame pool or change the window.` : "";
+    ? ` Fewer than the ${q.n_tasks} asked for${p.n_failed_downloads ? ` (${p.n_failed_downloads} could not be downloaded)` : ""}: photos are a small share of the frames sampled, so raise the frames per window or widen the dates.` : "";
   D$("s-info").textContent = `${q.environment} · ${sampled}${window_}${labels} · pulled ${p.created_at.replace("T", " ").slice(0, 16)}.${missing}`;
   D$("s-error").textContent = p.status === "error" ? `Pull failed: ${p.error}`
     : p.status === "pulling" && !running ? "The pull was interrupted: pull again under the same name, or delete it." : "";

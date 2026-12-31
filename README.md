@@ -425,7 +425,8 @@ them and compare its boxes with production's.
 - **Pull**: highfive-models' `get-sample-task-ids` runs in its own checkout and env (it needs
   `PROD_API_KEY` / `STAGE_API_KEY` / `DEV_API_KEY` there, e.g. from its `.envrc`). The response,
   images and results are kept in `data/samples/<name>/`; the API returns other frames every time.
-  Photos are a small share of the frames sampled and wide date windows time out (503).
+  Between the start and end day (UTC, inclusive) it samples up to 20 random 1h windows until it
+  has enough photos. Without dates it is one request, which times out (503) for a busy submodel.
 - **Source**: the brand boxes of the sampled submodel, without deleted ones. Boxes of other
   submodels, OCR and boxes drawn by hand are left out. Edited boxes show their edited state.
 - **Run predictions**: the regression page's form and presets; several models per sample.

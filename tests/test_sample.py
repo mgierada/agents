@@ -160,19 +160,26 @@ def view(reg: SampleRegistry, name: str = "s1", **query: str) -> dict[str, Any]:
 # ---- parameters --------------------------------------------------------------------------
 
 
-def test_params_build_the_date_filter_and_ignore_empty_fields() -> None:
-    params = pull_params({"role": "", "created_from": "2026-10-27", "created_to": "2026-10-28"})
-    assert params.role is None and params.task_created_at == "btw$2026-10-27,2026-10-28"
-    assert pull_params({"created_from": "2026-10-27"}).task_created_at == "gte$2026-10-27"
-    assert pull_params({}).task_created_at is None
+def test_dates_become_start_and_end_and_empty_fields_are_ignored(tmp_path: Path) -> None:
+    def options(**values: str) -> list[str]:
+        command = pull.pull_command(
+            RegressSettings(highfive_dir=tmp_path), pull_params(values), tmp_path / "sample.json"
+        )
+        return [arg for arg in command if arg.startswith(("--start", "--end", "--role", "--task"))]
+
+    dated = options(role="", created_from="2026-10-27", created_to="2026-10-28")
+    assert dated == ["--start=2026-10-27", "--end=2026-10-28"]
+    assert options(created_from="", created_to="") == []
 
 
 @pytest.mark.parametrize(
     ("values", "message"),
     [
         ({"alias": "a", "role": "b"}, "alias cannot be combined"),
-        ({"created_to": "2026-10-28"}, "needs a start"),
-        ({"created_from": "2026-10-28", "created_to": "2026-10-27"}, "ends before"),
+        ({"created_to": "2026-10-28"}, "both a start and an end"),
+        ({"created_from": "2026-10-28"}, "both a start and an end"),
+        ({"created_from": "2999-01-01", "created_to": "2999-01-02"}, "in the future"),
+        ({"created_from": "2026-10-28", "created_to": "2026-10-27"}, "before the start"),
         ({"n_tasks": 0}, "n_tasks"),
         ({"environment": "moon"}, "environment"),
     ],
@@ -361,11 +368,11 @@ def test_an_empty_or_wrong_response_says_why() -> None:
         {"model_id": SOURCE_MODEL, "created_from": "2026-12-27", "created_to": "2026-12-28"}
     )
     nothing = api_response(frames=[], total=0, deployed_at="2026-10-26T16:03:19Z")
-    with pytest.raises(RuntimeError, match="deployed 2026-10-26.*no frames from 2026-12-27") as exc:
+    with pytest.raises(RuntimeError, match="deployed 2026-10-26.*from 2026-12-27 to") as exc:
         pull.check_response(params, nothing)
     assert "clear the model id" in str(exc.value)
-    with pytest.raises(RuntimeError, match="raise the frame pool"):
-        pull.check_response(params, api_response(frames=[]))
+    with pytest.raises(RuntimeError, match="set dates when.*drop the labels filter"):
+        pull.check_response(pull_params({"detected_labels": ["a"]}), api_response(frames=[]))
     with pytest.raises(RuntimeError, match="asked for model"):
         pull.check_response(params, api_response(model_id="e" * 32))
     pull.check_response(params, api_response())

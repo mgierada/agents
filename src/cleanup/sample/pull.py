@@ -96,7 +96,7 @@ class ApiSample(BaseModel):
     role: str
     model_id: str
     alias: str
-    total: int = Field(description="Frames the model processed in the window.")
+    total: int = Field(description="Frames the model processed in the windows that had photos.")
     deployed_at: datetime | None = None
     frames: list[ApiFrame]
 
@@ -172,7 +172,8 @@ def pull_command(regress: RegressSettings, params: PullParams, output: Path) -> 
         "--role": params.role,
         "--alias": params.alias,
         "--model-id": params.model_id,
-        "--task-created-at": params.task_created_at,
+        "--start": params.created_from.isoformat() if params.created_from else None,
+        "--end": params.created_to.isoformat() if params.created_to else None,
     }
     return [
         *env_prefix(regress),
@@ -245,21 +246,20 @@ def check_response(params: PullParams, sample: ApiSample) -> None:
         raise RuntimeError(f"asked for model {params.model_id}, the API sampled {sample.model_id}")
     if sample.frames:
         return
-    if sample.total:
-        raise RuntimeError(
-            f"no matching photo in the frames sampled from the {sample.total} model"
-            f" {sample.model_id} processed: raise the frame pool, or change the dates or labels"
-        )
     deployed: str = f" (deployed {sample.deployed_at:%Y-%m-%d})" if sample.deployed_at else ""
-    window: str = (
-        f" from {params.created_from} to {params.created_to or 'now'}"
+    # `total` counts one of the windows tried, so it does not tell whether the model was idle.
+    where: str = (
+        f"the random 1h windows tried from {params.created_from} to {params.created_to}: pull"
+        " again for other windows, pick dates when the model was live"
         if params.created_from
-        else ""
+        else "the frames sampled: set dates when the model was live"
     )
-    advice: str = "pick dates when it was live"
+    advice: str = ", raise the frames per window"
+    if params.detected_labels:
+        advice += ", drop the labels filter"
     if params.model_id:
         advice += ", or clear the model id to sample the one serving the role now"
-    raise RuntimeError(f"model {sample.model_id}{deployed} processed no frames{window}: {advice}")
+    raise RuntimeError(f"no photos of model {sample.model_id}{deployed} in {where}{advice}")
 
 
 def run_command(
