@@ -8,6 +8,8 @@ const SM = {
 };  // thr: score threshold per entry the user set; others: the confidence it was predicted with
 const SM_PAGE = 120;
 const SM_SOURCE = "source";
+// "source 3b5fe2ff": the source with the start of its submodel id (whole id in tooltips).
+const smSourceName = (id) => id ? `${SM_SOURCE} ${id.slice(0, 8)}` : SM_SOURCE;
 const smRun = (stem) => `sm.${SM.name}.${stem}`;
 const smApi = (path, params = {}, body = null) => detApi(`/api/sample/${path}`, {det_run: null, suite: SM.name, ...params}, body);
 
@@ -139,7 +141,7 @@ function renderSample() {
   const done = v.agreements.map((a) => a.target);
   D$("s-target").innerHTML = done.map((a) => `<option value="${dEsc(a)}">${dEsc(a)}</option>`).join("") || `<option value="">no model yet</option>`;
   D$("s-target").value = v.target || "";
-  thresholdSliders(D$("s-thrs"), v.thresholds, (entry, t) => {SM.thr[entry] = t; scheduleSampleView();});
+  thresholdSliders(D$("s-thrs"), v.thresholds, (entry, t) => {SM.thr[entry] = t; scheduleSampleView();}, {[SM_SOURCE]: smSourceName(p.model_id)});
   const a = stats[v.target];
   const tile = (k, value, sub) => `<div class="tile"><div class="k">${dEsc(k)}</div><div class="v">${value}</div><div class="s">${dEsc(sub)}</div></div>`;
   const nObjects = a ? a.same + a.label_differs + a.source_only + a.target_only : 0;
@@ -165,7 +167,7 @@ function renderSampleImages(reset) {
     (!q || [im.task_id, im.stem, ...im.source_labels, ...im.target_labels].some((x) => x.toLowerCase().includes(q))));
   SM.order = rows.map((im) => im.stem);
   SM.shown = Math.min(rows.length, (reset ? 0 : SM.shown) + SM_PAGE);
-  D$("s-count").textContent = `${rows.length} of ${v.images.length} · labels at score ≥ ${thrText(v.thresholds)}`;
+  D$("s-count").textContent = `${rows.length} of ${v.images.length} · labels at score ≥ ${thrText(Object.fromEntries(Object.entries(v.thresholds).map(([k, t]) => [k === SM_SOURCE ? smSourceName(v.pull.model_id) : k, t])))}`;
   D$("s-grid").innerHTML = rows.slice(0, SM.shown).map((im) => sampleCard(im, v)).join("") || `<p class="help">No image matches the filters.</p>`;
   D$("s-more").classList.toggle("hidden", SM.shown >= rows.length);
   D$("s-more").textContent = `Show more (${rows.length - SM.shown} left)`;
@@ -173,7 +175,7 @@ function renderSampleImages(reset) {
 
 function sampleCard(im, v) {
   const run = encodeURIComponent(smRun(im.stem)), a = im.agreement;
-  const line = (name, labels) => `<span class="det-mid" title="${dEsc(name)}">${dEsc(name)}</span><span class="lbls" title="${dEsc(labels.join(", "))}">${dEsc(labels.join(", ")) || "–"}</span>`;
+  const line = (name, labels, title = name) => `<span class="det-mid" title="${dEsc(title)}">${dEsc(name)}</span><span class="lbls" title="${dEsc(labels.join(", "))}">${dEsc(labels.join(", ")) || "–"}</span>`;
   const differences = !a ? [] : [
     ...a.changed.map((c) => `≠ ${c.source} → ${c.target}`), ...a.source_only.map((l) => `− ${l}`), ...a.target_only.map((l) => `+ ${l}`)];
   const again = a?.deleted.length ? `, ${a.deleted.length} found again by the model: ${a.deleted.join(", ")}` : "";
@@ -184,7 +186,7 @@ function sampleCard(im, v) {
     `<div class="name"><a href="${dEsc(im.portal_url)}" target="_blank" rel="noopener" title="Open the task in the portal">${dEsc(im.task_id)}</a></div>` +
     `<div class="meta">${status}${badge(im.n_edited, "edited", "source boxes a moderator edited: they show the edited state")}` +
     `${badge(im.n_deleted, "deleted", `source boxes production deleted: left out of the comparison${again}`)}</div>` +
-    `<div class="elab">${line(SM_SOURCE, im.source_labels)}${v.target ? line(v.target, im.target_labels) : ""}</div>` +
+    `<div class="elab">${line(smSourceName(v.pull.model_id), im.source_labels, `source: submodel ${v.pull.model_id}`)}${v.target ? line(v.target, im.target_labels) : ""}</div>` +
     (differences.length ? `<div class="s-diff" title="≠ label differs · − source only · + model only">${differences.map((d) => `<span>${dEsc(d)}</span>`).join("")}</div>` : "") + "</div>";
 }
 

@@ -129,14 +129,15 @@ const thrText = (o) => Object.entries(o).map(([k, v]) => `${k} ${Number(v).toFix
 const hashQuery = () => new URLSearchParams(location.hash.split("?")[1] || "");
 
 // One "name ≥ [slider][number]" per key of `values`. Rebuilt only when the names change, so a
-// slider being dragged keeps its focus; `onChange(name, t)` on every move.
-function thresholdSliders(el, values, onChange) {
-  const names = Object.keys(values);
+// slider being dragged keeps its focus; `onChange(name, t)` on every move. `labels`: text shown
+// for a name instead of the name itself.
+function thresholdSliders(el, values, onChange, labels = {}) {
+  const names = Object.keys(values), shown = names.map((n) => labels[n] ?? n).join("|");
   el.onThreshold = onChange;
-  if (el.dataset.names !== names.join("|")) {
-    el.dataset.names = names.join("|");
+  if (el.dataset.names !== shown) {
+    el.dataset.names = shown;
     const short = (n) => n.length > 14 ? `${n.slice(0, 12)}…` : n;
-    el.innerHTML = names.map((n) => `<label title="${dEsc(n)}: a box counts when its score is at least this">${dEsc(short(n))} ≥ ` +
+    el.innerHTML = names.map((n) => `<label title="${dEsc(n)}: a box counts when its score is at least this">${dEsc(labels[n] ?? short(n))} ≥ ` +
       `<input type="range" min="0" max="1" step="0.01" data-n="${dEsc(n)}">` +
       `<input type="number" min="0" max="1" step="0.01" style="width:60px" data-n="${dEsc(n)}"></label>`).join("") ||
       `<span class="help">score ≥ (no models yet)</span>`;

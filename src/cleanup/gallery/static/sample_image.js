@@ -14,7 +14,7 @@ const siChip = (outcome) => {
   return `<span class="rs ${css}" title="${dEsc(hint)}">${label}</span>`;
 };
 const siHash = (stem) => `#/sample/${encodeURIComponent(SM.name)}/${encodeURIComponent(stem)}`;
-const siName = (side) => side === "source" ? "source" : SI.view.target;
+const siName = (side) => side === "source" ? smSourceName(SI.view.source_model_id) : SI.view.target;
 
 async function openSampleImage(stem) {
   if (SI.stem !== stem) {SI.sel = null; SI.view = null;}
@@ -42,7 +42,7 @@ function renderSampleImage() {
     SM.thr[entry] = t;
     clearTimeout(SI.timer);
     SI.timer = setTimeout(() => loadSampleImage().catch((e) => alert(e.message)), 120);
-  });
+  }, {[SM_SOURCE]: smSourceName(v.source_model_id)});
   const count = (side) => v.boxes.filter((b) => b.side === side).length;
   D$("si-source-label").textContent = `source ${v.source_model_id} · ${count("source")} boxes`;
   D$("si-target-label").textContent = v.target ? `${v.target} · ${count("target")} boxes` : "no model run yet";
@@ -94,7 +94,7 @@ function renderSampleObjects() {
   ];
   detTable(D$("si-objects"), v.objects, [
     {key: "crop", label: "", html: (o) => `<img class="s-crop" loading="lazy" alt="" src="/det/${encodeURIComponent(smRun(v.stem))}/crops/${dEsc(o.object_id)}.jpg">`},
-    ...side("source", "source"), ...(v.target ? side("target", v.target) : []),
+    ...side("source", siName("source")), ...(v.target ? side("target", v.target) : []),
     ...(v.target ? [{key: "outcome", label: "result", html: (o) => siChip(o.outcome)}] : []),
   ], (o) => {selectSampleObject(o.object_id); D$("si-stage").scrollIntoView({behavior: "smooth", block: "nearest"});});
   markSampleRow();
